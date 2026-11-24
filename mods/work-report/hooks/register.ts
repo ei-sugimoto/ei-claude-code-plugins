@@ -1,7 +1,5 @@
 import type { Register } from 'claude-code'
 
-const COMMAND = 'work-report'
-
 // /work-report を実行したときだけモデルに渡す雛形。常時読み込む CLAUDE.md には置かない。
 const TEMPLATE = `## 作業レポート
 
@@ -50,7 +48,7 @@ const buildPrompt = (extra: string): string =>
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
-      name: COMMAND,
+      name: 'work-report',
       description: 'それまでの作業を作業レポートとして出力する',
       argumentHint: '[追加の指示]',
     })
@@ -58,9 +56,20 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: COMMAND }, ($, e) => {
-    // 送信は独立したターンとして、セッションが idle になってから走る
-    void $.prompt.submit({ text: buildPrompt(e.args.trim()) })
+  on('command.run', { command: 'work-report' }, ($, e) => {
+    const text = buildPrompt(e.args.trim())
+    // command.run の hook の中から送ると、この hook が抱えているターンを待つことになるためエンジンに拒否される。
+    // hook が返ったあとにタイマーから送る。
+    $.clock.after(200, () => {
+      $.prompt.submit({ text }).then(
+        r => {
+          if (r.drop !== undefined) $.ui.toast(`work-report: 送信できませんでした (${r.drop})`, { timeoutMs: 15000 })
+        },
+        (err: unknown) => {
+          $.ui.toast(`work-report: 送信できませんでした (${String(err)})`, { timeoutMs: 15000 })
+        },
+      )
+    })
 
     return { text: '作業レポートの出力を依頼しました。', isTextDisplayOnly: true }
   })
