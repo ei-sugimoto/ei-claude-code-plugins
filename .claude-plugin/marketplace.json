@@ -13,6 +13,11 @@
       "name": "diff-review",
       "source": "./mods/diff-review",
       "description": "git の差分をペインで見て (split / unified)、行コメントをまとめて Claude に渡す mod (early access)"
+    },
+    {
+      "name": "work-report",
+      "source": "./mods/work-report",
+      "description": "/work-report で、それまでの作業を雛形に沿った作業レポートとして出力させる mod (early access)"
     }
   ]
 }
