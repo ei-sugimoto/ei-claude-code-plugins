@@ -110,13 +110,16 @@ claude plugin test mods/diff-review
 #### work-report (好きなタイミングで出す作業レポート)
 - `/work-report` で、それまでの作業を雛形 (指示 / 出力要約 / 実施内容 / 検証 / 参照 / 次に必要なこと) に沿ったレポートとして Claude に出力させる
 - 対象はそのセッションで前回のレポートを出した後の作業。まだ出していなければセッションの最初から
+- レポートは「work report」ペインに出す。ペインに出るのは最新の1件で、`/work-report show` で開き直せる
+- 会話の側ではレポートの本文を案内の1行に畳んで表示する。保存されるメッセージは変えないので、Claude の文脈にはレポートが残る
 - `/work-report <追加の指示>` で、「検証を詳しく」などの指示を足せる
 - 雛形はコマンドを実行したときだけ渡すので、CLAUDE.md に雛形を置いて毎回読み込ませる必要がない
-- レポートは出力の前に yomiyasu:yomiyasu スキルで推敲させる。このスキルが入っていない環境では `hooks/register.ts` の該当行を外す
+- レポートは出力の前に yomiyasu:yomiyasu スキルで推敲させる。このスキルが入っていない環境では `hooks/register.tsx` の該当行を外す
 
 ```bash
 /plugin install work-report@ei-plugins
 claude plugin validate mods/work-report
+claude plugin test mods/work-report
 ```
 
 ## インストール

@@ -1,8 +1,9 @@
 {
   "name": "work-report",
-  "version": "0.1.1",
-  "description": "/work-report で、それまでの作業を雛形に沿った作業レポートとして出力させる mod",
+  "version": "0.2.0",
+  "description": "/work-report で、それまでの作業を雛形に沿った作業レポートとしてペインに出力させる mod",
   "author": {
     "name": "ei"
-  }
+  },
+  "types": "./types/index.d.ts"
 }
