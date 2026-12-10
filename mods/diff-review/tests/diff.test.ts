@@ -9,6 +9,7 @@ import {
   hunkSpan,
   fillWidth,
   fitWidth,
+  parsePullRequestUrl,
   formatComments,
   headerOf,
   isGeneratedHeader,
@@ -302,4 +303,14 @@ test('表示幅で折り返して各行を埋める', () => {
   expect(wrapWidth('', 3)).toEqual(['   '])
   // 全角が行末に入らないときは1セル空けて次の行へ送る
   expect(wrapWidth('ab日本', 3)).toEqual(['ab ', '日 ', '本 '])
+})
+
+test('PR の URL から後ろの部分を落とす', () => {
+  expect(parsePullRequestUrl('https://github.com/o/r/pull/12')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequestUrl(' https://github.com/o/r/pull/12/files ')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequestUrl('https://github.com/o/r/pull/12#discussion_r1')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequestUrl('https://ghe.example.com/o/r.x/pull/3?diff=split')).toBe('https://ghe.example.com/o/r.x/pull/3')
+  expect(parsePullRequestUrl('https://github.com/o/r/issues/12')).toBeNull()
+  expect(parsePullRequestUrl('https://github.com/o/r/pull/12 --repo x')).toBeNull()
+  expect(parsePullRequestUrl('branch')).toBeNull()
 })

@@ -31,6 +31,7 @@ import {
   lineLabel,
   nextTarget,
   parseBranches,
+  parsePullRequestUrl,
   parseCheckAttr,
   parseCommentInput,
   parseUnifiedDiff,
@@ -67,6 +68,8 @@ const mode = atom({ plugin: 'diff-review', key: 'mode' } as const, 'branch')
 const snapshot = atom({ plugin: 'diff-review', key: 'snapshot' } as const, null)
 const selected = atom({ plugin: 'diff-review', key: 'selected' } as const, null)
 const comments = atom({ plugin: 'diff-review', key: 'comments' } as const, [])
+// pr モードで見る PR の URL。/diff-review pr <url> で入れる
+const pullRequestUrl = atom({ plugin: 'diff-review', key: 'pullRequestUrl' } as const, null)
 // GitHub の「+」と同じく、行番号をクリックした行にコメント欄を開く
 const target = atom({ plugin: 'diff-review', key: 'target' } as const, null)
 
@@ -191,7 +194,52 @@ const loadSources = ($: EngineInterface, root: string, files: DiffReviewFile[]):
 const visibleFiles = (files: readonly DiffReviewFile[], isShown: boolean): DiffReviewFile[] =>
   isShown ? [...files] : files.filter(f => f.isGenerated !== true)
 
-const takeSnapshot = async ($: EngineInterface, current: DiffReviewMode, chosen: string | null): Promise<DiffReviewSnapshot> => {
+const gh = async ($: EngineInterface, args: string[]) => {
+  try {
+    return await $.process.run(['gh', ...args])
+  } catch {
+    return null
+  }
+}
+
+// コメントを渡すとき Claude がどの PR か分かるよう、ラベルに URL も入れる
+const pullRequestLabel = async ($: EngineInterface, url: string): Promise<string> => {
+  const viewed = await gh($, ['pr', 'view', url, '--json', 'number,title,baseRefName,headRefName'])
+  if (viewed === null || viewed.exitCode !== 0) return url
+  try {
+    const info: unknown = JSON.parse(viewed.stdout)
+    if (typeof info !== 'object' || info === null) return url
+    const { number, title, baseRefName, headRefName } = info as Record<string, unknown>
+    return `PR #${String(number)} ${sanitize(String(title))} (${String(baseRefName)} <- ${String(headRefName)}) ${url}`
+  } catch {
+    return url
+  }
+}
+
+// PR の差分は gh から取る。手元の作業ツリーは PR の中身と同じとは限らないので、差分のない行の展開はしない
+const takePullRequestSnapshot = async ($: EngineInterface, url: string | null): Promise<DiffReviewSnapshot> => {
+  if (url === null) return { baseLabel: 'PR', files: [], error: 'PR の URL がありません。/diff-review pr <url> で指定してください' }
+  const diff = await gh($, ['pr', 'diff', url, '--color', 'never'])
+  if (diff === null) return { baseLabel: url, files: [], error: 'gh を実行できませんでした' }
+  if (diff.exitCode !== 0) return { baseLabel: url, files: [], error: firstLine(diff.stderr) || 'gh pr diff が失敗しました' }
+  const files = parseUnifiedDiff(diff.stdout).map(f => ({
+    ...f,
+    isGenerated: isGeneratedPath(f.path) || isGeneratedHeader(f.path, headerOf(f) ?? []),
+  }))
+  return {
+    baseLabel: await pullRequestLabel($, url),
+    files,
+    error: diff.isStdoutTruncated ? '差分が大きすぎるため途中までしか表示していません' : null,
+  }
+}
+
+const takeSnapshot = async (
+  $: EngineInterface,
+  current: DiffReviewMode,
+  chosen: string | null,
+  url: string | null,
+): Promise<DiffReviewSnapshot> => {
+  if (current === 'pr') return takePullRequestSnapshot($, url)
   const top = await git($, ['rev-parse', '--show-toplevel'])
   if (top.exitCode !== 0) return { baseLabel: '-', files: [], error: 'git リポジトリの中ではありません' }
   const root = firstLine(top.stdout)
@@ -225,7 +273,7 @@ const refresh = async ($: EngineInterface): Promise<void> => {
   if (isRefreshing) return
   isRefreshing = true
   try {
-    const next = await takeSnapshot($, await read($, mode), await read($, baseBranch))
+    const next = await takeSnapshot($, await read($, mode), await read($, baseBranch), await read($, pullRequestUrl))
     await update($, snapshot, () => next)
     await reselect($, visibleFiles(next.files, await read($, showGenerated)))
   } finally {
@@ -274,7 +322,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'diff-review',
       description: 'git の差分をペインで開き、行コメントを Claude に渡す',
-      argumentHint: '[branch|uncommitted|base <branch>|split|unified|sidebar|generated|close]',
+      argumentHint: '[branch|uncommitted|pr <url>|base <branch>|split|unified|sidebar|generated|close]',
     })
     const saved = await $.store.get(VIEW_STORE_KEY)
     if (saved === 'split' || saved === 'unified') await update($, view, () => saved)
@@ -295,6 +343,15 @@ export const register: Register = on => {
       await update($, mode, () => arg)
       await update($, expanded, () => ({}))
     }
+    // "pr <url>" か URL だけで、その PR の差分を見る。"pr" だけなら前に見た PR に戻る
+    const prArg = /^pr(?:\s+(\S+))?$/.exec(arg)
+    const url = parsePullRequestUrl(prArg?.[1] ?? arg) ?? (prArg !== null && prArg[1] === undefined ? await read($, pullRequestUrl) : null)
+    if (prArg !== null && url === null) return { text: 'diff-review: PR の URL を読めませんでした。https://github.com/<owner>/<repo>/pull/<番号> の形で指定してください' }
+    if (url !== null) {
+      await update($, pullRequestUrl, () => url)
+      await update($, mode, () => 'pr')
+      await update($, expanded, () => ({}))
+    }
     // "base origin/feature" で比較元を選ぶ。"base" だけなら既定ブランチに戻す
     const baseArg = /^base(?:\s+(\S+))?$/.exec(arg)
     if (baseArg !== null) await setBaseBranch($, baseArg[1] ?? null)
@@ -311,7 +368,8 @@ export const register: Register = on => {
   // 編集が入ったターンの終わりに、開いていれば差分を取り直す
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (await isPaneOpen($)) await refresh($)
+    // PR の差分は手元の編集では変わらないので、ターンごとに gh を呼ばない。取り直しは「更新」で行う
+    if ((await read($, mode)) !== 'pr' && (await isPaneOpen($))) await refresh($)
     return result
   })
 
@@ -332,6 +390,7 @@ export const register: Register = on => {
     const shape = await read($, view)
     const opened = await read($, expanded)
     const chosenBase = await read($, baseBranch)
+    const hasPullRequest = (await read($, pullRequestUrl)) !== null
     const isGeneratedShown = await read($, showGenerated)
     const files = visibleFiles(snap?.files ?? [], isGeneratedShown)
     const generatedCount = (snap?.files ?? []).filter(f => f.isGenerated === true).length
@@ -750,6 +809,7 @@ export const register: Register = on => {
             variant={current === 'uncommitted' ? 'primary' : undefined}
             onPress={setMode('uncommitted')}
           />
+          {hasPullRequest && <Button key="mode-pr" label="PR" variant={current === 'pr' ? 'primary' : undefined} onPress={setMode('pr')} />}
           <Button key="refresh" {...keyed('r', '更新')} onPress={() => refresh($)} />
           <Text dimColor>|</Text>
           <Button key="view-split" {...keyed('p', 'split')} variant={shape === 'split' ? 'primary' : undefined} onPress={() => setView($, 'split')} />

@@ -376,6 +376,11 @@ export const nextTarget = (
   return { path, side, start: Math.min(current.start, line), end: Math.max(current.start, line), isEditing: true }
 }
 
+// PR の URL から /files や #discussion_r のような後ろの部分を落とす。PR の URL でなければ null
+const PULL_REQUEST_URL = /^(https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+)(?:[/?#]\S*)?$/
+
+export const parsePullRequestUrl = (text: string): string | null => PULL_REQUEST_URL.exec(text.trim())?.[1] ?? null
+
 export const formatComments = (comments: readonly DiffReviewComment[], baseLabel: string): string => {
   const lines = comments.map(c => {
     const where = `${c.path}:${lineLabel(c.start, c.end)}${c.side === 'L' ? ' (変更前)' : ''}`

@@ -1,4 +1,4 @@
-export type DiffReviewMode = 'branch' | 'uncommitted'
+export type DiffReviewMode = 'branch' | 'uncommitted' | 'pr'
 
 export type DiffReviewView = 'split' | 'unified'
 
@@ -71,6 +71,8 @@ declare module 'claude-code' {
     'diff-review': {
       mode: DiffReviewMode
       snapshot: DiffReviewSnapshot | null
+      // pr モードで見る PR の URL (/files などの後ろは落としたもの)
+      pullRequestUrl: string | null
       selected: string | null
       comments: DiffReviewComment[]
       target: DiffReviewTarget | null

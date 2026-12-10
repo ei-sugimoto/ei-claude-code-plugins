@@ -425,3 +425,45 @@ test('いつもウィンドウ全体に開き、q で閉じる', async ($, on) =
   await ui.unmount()
   expect(closed).toEqual(['diff-review'])
 })
+
+test('PR の URL を渡すと gh から取った差分を出す', async ($, on) => {
+  mock.store(on)
+  const calls: string[] = []
+  on('process.run', (_, e) => {
+    const args = e.argv.join(' ')
+    calls.push(args)
+    if (args === 'gh pr diff https://github.com/o/r/pull/12 --color never') return { value: ok(DIFF) }
+    if (args.startsWith('gh pr view https://github.com/o/r/pull/12 ')) {
+      return { value: ok(JSON.stringify({ number: 12, title: 'fix b', baseRefName: 'main', headRefName: 'fix-b' })) }
+    }
+    return { value: fakeGit(e.argv) }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const run = (args: string) =>
+    $.command.run({
+      command: 'diff-review',
+      args,
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: true, columns: 200 },
+    })
+
+  // PR の URL でないものは開かずに断る
+  expect((await run('pr https://github.com/o/r/issues/12'))?.text).toMatch(/URL を読めませんでした/)
+  expect(calls).toEqual([])
+
+  await run('pr https://github.com/o/r/pull/12/files')
+  // git は呼ばず、gh だけで差分を取る
+  expect(calls.every(c => c.startsWith('gh pr '))).toBe(true)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /PR #12 fix b \(main <- fix-b\) https:\/\/github\.com\/o\/r\/pull\/12/ })).toBeDefined()
+  expect(await ui.find({ key: 'dir-docs' })).toBeDefined()
+  expect(await ui.find({ key: 'mode-pr' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ variant: 'primary' }) }))
+
+  // branch に切り替えたあとも、PR ボタンで同じ PR に戻れる
+  await ui.press({ key: 'mode-branch' })
+  expect(await ui.find({ type: 'Text', text: /merge-base abc1234/ })).toBeDefined()
+  await ui.press({ key: 'mode-pr' })
+  expect(await ui.find({ type: 'Text', text: /PR #12/ })).toBeDefined()
+  await ui.unmount()
+})
