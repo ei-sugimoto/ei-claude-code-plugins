@@ -76,8 +76,6 @@ declare module 'claude-code' {
       target: DiffReviewTarget | null
       collapsed: string[]
       view: DiffReviewView
-      // 長い行をペイン幅で折り返すか
-      isWrapped: boolean
       // 変更ファイル一覧のサイドバーを出すか。隠すとファイルはプルダウンで選ぶ
       isSidebarShown: boolean
       showGenerated: boolean

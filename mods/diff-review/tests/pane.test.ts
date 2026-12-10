@@ -104,7 +104,7 @@ test('差分を左右に描き、コメントを足してプロンプトへ渡�
     // 行指定の入力欄からも足せる
     await ui.input({ key: 'comment', text: 'L2 元の値の意図は?' })
     expect(await ui.find({ type: 'Text', text: /L2: 元の値の意図は\?/ })).toBeDefined()
-    expect(await ui.find({ key: 'send' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ label: 'Claude に渡す (2)' }) }))
+    expect(await ui.find({ key: 'send' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ label: 's: Claude に渡す (2)' }) }))
 
     // unified に切り替えると左右の列がなくなり、変更前と変更後の行番号が1行に並ぶ
     await ui.press({ key: 'view-unified' })
@@ -187,7 +187,7 @@ test('自動生成ファイルは既定で隠し、g で表示を切り替える
   expect(await ui.find({ key: 'file-go.sum' })).toBeUndefined()
   expect(await ui.find({ key: 'file-db/query.go' })).toBeUndefined()
   expect(await ui.find({ key: 'file-api/schema.ts' })).toBeUndefined()
-  expect(await ui.find({ key: 'generated' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ label: '生成ファイルを表示 (3)' }) }))
+  expect(await ui.find({ key: 'generated' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ label: 'g: 生成ファイルを表示 (3)' }) }))
 
   await ui.press({ key: 'generated' })
   expect(await ui.find({ key: 'file-go.sum' })).toBeDefined()
@@ -337,7 +337,7 @@ test('ブランチが多くても比較元のプルダウンを描く', async ($
   await ui.unmount()
 })
 
-test('長い行をペイン幅で折り返し、w で切り詰めに戻す', async ($, on) => {
+test('長い行をペイン幅で折り返し、切り詰めない', async ($, on) => {
   mock.store(on)
   const long = `const x = '${'a'.repeat(60)}${'b'.repeat(60)}'`
   const diff = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-const x = 1', `+${long}`].join('\n')
@@ -361,10 +361,8 @@ test('長い行をペイン幅で折り返し、w で切り詰めに戻す', asy
     await ui.press({ key: 'view-unified' })
     expect(await ui.find({ type: 'Text', text: /bbbb/ })).toBeDefined()
 
-    await ui.press({ key: 'wrap' })
-    expect(await ui.find({ type: 'Text', text: /bbbb/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: />\s*$/ })).toBeDefined()
-    await ui.press({ key: 'wrap' })
+    // 切り詰めに切り替えるボタンはない
+    expect(await ui.find({ key: 'wrap' })).toBeUndefined()
     await ui.press({ key: 'view-split' })
     await ui.unmount()
   }
@@ -396,4 +394,34 @@ test('f でサイドバーを隠し、ファイルはプルダウンで選ぶ', 
   const narrow = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 70 } })
   expect(await narrow.find({ key: 'sidebar' })).toBeUndefined()
   await narrow.unmount()
+})
+
+test('いつもウィンドウ全体に開き、q で閉じる', async ($, on) => {
+  mock.store(on)
+  on('process.run', (_, e) => ({ value: fakeGit(e.argv) }))
+  const placements: (string | undefined)[] = []
+  on('ui.open', (_, e) => {
+    placements.push(e.placement)
+    return { value: { isPlaced: true } }
+  })
+  const closed: string[] = []
+  on('ui.close', (_, e) => {
+    closed.push(e.id)
+    return { value: undefined }
+  })
+
+  await $.command.run({
+    command: 'diff-review',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 200 },
+  })
+  expect(placements).toEqual(['full'])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, placement: 'full' } })
+  // 押せるキーはラベルにも出す
+  expect(await ui.find({ key: 'close' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ hotkey: 'q', label: 'q: 閉じる' }) }))
+  await ui.press({ key: 'close' })
+  await ui.unmount()
+  expect(closed).toEqual(['diff-review'])
 })

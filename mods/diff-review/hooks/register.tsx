@@ -75,10 +75,6 @@ const INLINE_INPUT = 'inline-comment'
 const view = atom({ plugin: 'diff-review', key: 'view' } as const, 'split')
 const VIEW_STORE_KEY = 'view'
 
-// 長い行は GitHub と同じく既定で折り返す。切り替えは $.store にも残す
-const wrapped = atom({ plugin: 'diff-review', key: 'isWrapped' } as const, true)
-const WRAP_STORE_KEY = 'isWrapped'
-
 // 横に置くペインはターミナル幅の 45% までしか広がらないので、サイドバーを隠して差分に全幅を回せるようにする。$.store にも残す
 const sidebarShown = atom({ plugin: 'diff-review', key: 'isSidebarShown' } as const, true)
 const SIDEBAR_STORE_KEY = 'isSidebarShown'
@@ -258,17 +254,18 @@ const setView = async ($: EngineInterface, value: DiffReviewView) => {
   await $.store.set(VIEW_STORE_KEY, value)
 }
 
-const toggleWrap = async ($: EngineInterface) => {
-  const isWrapped = !(await read($, wrapped))
-  await update($, wrapped, () => isWrapped)
-  await $.store.set(WRAP_STORE_KEY, isWrapped)
-}
-
 const toggleSidebar = async ($: EngineInterface) => {
   const isShown = !(await read($, sidebarShown))
   await update($, sidebarShown, () => isShown)
   await $.store.set(SIDEBAR_STORE_KEY, isShown)
 }
+
+// 横に置くペインはターミナル幅の 45% までなので、いつもウィンドウ全体に開く。Esc で横に戻ったときのために幅も求めておく
+const openPane = ($: EngineInterface) =>
+  $.ui.open({ id: PANE, title: 'diff review', focus: true, columns: WANTED_COLUMNS, placement: 'full' })
+
+// 端末の Button はラベルしか描かないので、押せるキーをラベルの頭に出す。キーとラベルがずれないよう両方をここで作る
+const keyed = (hotkey: string, label: string) => ({ hotkey, label: `${hotkey}: ${label}` })
 
 const newId = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
@@ -277,12 +274,10 @@ export const register: Register = on => {
     await $.command.register({
       name: 'diff-review',
       description: 'git の差分をペインで開き、行コメントを Claude に渡す',
-      argumentHint: '[branch|uncommitted|base <branch>|split|unified|wrap|sidebar|generated|close]',
+      argumentHint: '[branch|uncommitted|base <branch>|split|unified|sidebar|generated|close]',
     })
     const saved = await $.store.get(VIEW_STORE_KEY)
     if (saved === 'split' || saved === 'unified') await update($, view, () => saved)
-    const savedWrap = await $.store.get(WRAP_STORE_KEY)
-    if (typeof savedWrap === 'boolean') await update($, wrapped, () => savedWrap)
     const savedSidebar = await $.store.get(SIDEBAR_STORE_KEY)
     if (typeof savedSidebar === 'boolean') await update($, sidebarShown, () => savedSidebar)
     // ホットリロードでも session.start が走る。開いたままのペインを新しいコードで描き直す
@@ -304,11 +299,10 @@ export const register: Register = on => {
     const baseArg = /^base(?:\s+(\S+))?$/.exec(arg)
     if (baseArg !== null) await setBaseBranch($, baseArg[1] ?? null)
     if (arg === 'split' || arg === 'unified') await setView($, arg)
-    if (arg === 'wrap') await toggleWrap($)
     if (arg === 'sidebar') await toggleSidebar($)
     if (arg === 'generated') await update($, showGenerated, isShown => !isShown)
 
-    const opened = await $.ui.open({ id: PANE, title: 'diff review', focus: true, columns: WANTED_COLUMNS })
+    const opened = await openPane($)
     await refresh($)
     if (!opened.isPlaced) return { text: 'diff-review: ペインを置けませんでした。ターミナルを広げてください' }
     return { text: `diff-review を開きました (${await read($, mode)})` }
@@ -336,7 +330,6 @@ export const register: Register = on => {
     const aimed = await read($, target)
     const closedDirs = await read($, collapsed)
     const shape = await read($, view)
-    const isWrapped = await read($, wrapped)
     const opened = await read($, expanded)
     const chosenBase = await read($, baseBranch)
     const isGeneratedShown = await read($, showGenerated)
@@ -387,9 +380,9 @@ export const register: Register = on => {
       await $.ui.focus({ requestId: PANE, key: INLINE_INPUT }).catch(() => undefined)
     }
 
-    // 記号のあとの本文を幅 width で折り返し、2行目以降は記号の列を空ける。折り返さないときは1行に切り詰める
+    // 記号のあとの本文を幅 width で折り返し、2行目以降は記号の列を空ける。切り詰めると見えないコードが出るので、いつも折り返す
     const bodyLines = (sign: string, text: string, width: number): string[] =>
-      isWrapped ? wrapWidth(text, width - 1).map((chunk, i) => `${i === 0 ? sign : ' '}${chunk}`) : [fillWidth(`${sign}${text}`, width)]
+      wrapWidth(text, width - 1).map((chunk, i) => `${i === 0 ? sign : ' '}${chunk}`)
 
     const signOf = (kind: DiffReviewCell['kind']) => (kind === 'add' ? '+' : kind === 'del' ? '-' : ' ')
 
@@ -750,32 +743,31 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Box flexDirection="row" gap={1}>
-          <Button key="mode-branch" label="branch" hotkey="b" variant={current === 'branch' ? 'primary' : undefined} onPress={setMode('branch')} />
+          <Button key="mode-branch" {...keyed('b', 'branch')} variant={current === 'branch' ? 'primary' : undefined} onPress={setMode('branch')} />
           <Button
             key="mode-uncommitted"
-            label="uncommitted"
-            hotkey="u"
+            {...keyed('u', 'uncommitted')}
             variant={current === 'uncommitted' ? 'primary' : undefined}
             onPress={setMode('uncommitted')}
           />
-          <Button key="refresh" label="更新" hotkey="r" onPress={() => refresh($)} />
+          <Button key="refresh" {...keyed('r', '更新')} onPress={() => refresh($)} />
           <Text dimColor>|</Text>
-          <Button key="view-split" label="split" hotkey="p" variant={shape === 'split' ? 'primary' : undefined} onPress={() => setView($, 'split')} />
-          <Button key="view-unified" label="unified" hotkey="n" variant={shape === 'unified' ? 'primary' : undefined} onPress={() => setView($, 'unified')} />
-          <Button key="wrap" label="折り返し" hotkey="w" variant={isWrapped ? 'primary' : undefined} onPress={() => toggleWrap($)} />
+          <Button key="view-split" {...keyed('p', 'split')} variant={shape === 'split' ? 'primary' : undefined} onPress={() => setView($, 'split')} />
+          <Button key="view-unified" {...keyed('n', 'unified')} variant={shape === 'unified' ? 'primary' : undefined} onPress={() => setView($, 'unified')} />
           {isWideEnough && (
-            <Button key="sidebar" label="ファイル一覧" hotkey="f" variant={isSidebarShown ? 'primary' : undefined} onPress={() => toggleSidebar($)} />
+            <Button key="sidebar" {...keyed('f', 'ファイル一覧')} variant={isSidebarShown ? 'primary' : undefined} onPress={() => toggleSidebar($)} />
           )}
           {generatedCount > 0 && <Text dimColor>|</Text>}
           {generatedCount > 0 && (
             <Button
               key="generated"
-              label={isGeneratedShown ? `生成ファイルを隠す (${generatedCount})` : `生成ファイルを表示 (${generatedCount})`}
-              hotkey="g"
+              {...keyed('g', isGeneratedShown ? `生成ファイルを隠す (${generatedCount})` : `生成ファイルを表示 (${generatedCount})`)}
               variant={isGeneratedShown ? 'primary' : undefined}
               onPress={() => toggleGenerated($)}
             />
           )}
+          <Text dimColor>|</Text>
+          <Button key="close" {...keyed('q', '閉じる')} onPress={() => $.ui.close({ id: PANE })} />
         </Box>
         {current === 'branch' && (
           <Select
@@ -847,7 +839,7 @@ export const register: Register = on => {
             </Box>
           ))}
           <Box flexDirection="row" gap={1}>
-            <Button key="send" label={`Claude に渡す (${notes.length})`} hotkey="s" variant="primary" onPress={send} />
+            <Button key="send" {...keyed('s', `Claude に渡す (${notes.length})`)} variant="primary" onPress={send} />
             <Button key="clear" label="コメントを消す" onPress={() => update($, comments, () => [])} />
           </Box>
         </Box>
