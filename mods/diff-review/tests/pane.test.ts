@@ -421,9 +421,34 @@ test('いつもウィンドウ全体に開き、q で閉じる', async ($, on) =
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, placement: 'full' } })
   // 押せるキーはラベルにも出す
   expect(await ui.find({ key: 'close' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ hotkey: 'q', label: 'q: 閉じる' }) }))
+  // ウィンドウ全体に開いている間は、全画面に戻すボタンを出さない
+  expect(await ui.find({ key: 'full' })).toBeUndefined()
   await ui.press({ key: 'close' })
   await ui.unmount()
   expect(closed).toEqual(['diff-review'])
+})
+
+test('会話の横に戻ったペインは m でウィンドウ全体に戻す', async ($, on) => {
+  mock.store(on)
+  on('process.run', (_, e) => ({ value: fakeGit(e.argv) }))
+  const placements: (string | undefined)[] = []
+  on('ui.open', (_, e) => {
+    placements.push(e.placement)
+    return { value: { isPlaced: true } }
+  })
+
+  await $.command.run({
+    command: 'diff-review',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 200 },
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'full' })).toEqual(expect.objectContaining({ props: expect.objectContaining({ hotkey: 'm', label: 'm: 全画面' }) }))
+  await ui.press({ key: 'full' })
+  await ui.unmount()
+  expect(placements).toEqual(['full', 'full'])
 })
 
 test('PR の URL を渡すと gh から取った差分を出す', async ($, on) => {

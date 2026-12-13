@@ -827,6 +827,8 @@ export const register: Register = on => {
             />
           )}
           <Text dimColor>|</Text>
+          {/* Esc やプロンプトへの入力で会話の横に戻ったときだけ出す。開き直すとウィンドウ全体に戻る */}
+          {e.props.placement !== 'full' && <Button key="full" {...keyed('m', '全画面')} onPress={() => openPane($)} />}
           <Button key="close" {...keyed('q', '閉じる')} onPress={() => $.ui.close({ id: PANE })} />
         </Box>
         {current === 'branch' && (
