@@ -33,6 +33,8 @@ export type DiffReviewFile = {
 }
 
 export type DiffReviewSnapshot = {
+  // 取り直すたびに変わる。行数の数え直しが要るかを見分ける
+  id?: string
   baseLabel: string
   // 比較元に選べるブランチ (新しくコミットされた順)
   branches?: string[]
@@ -73,7 +75,9 @@ declare module 'claude-code' {
       snapshot: DiffReviewSnapshot | null
       // pr モードで見る PR の URL (/files などの後ろは落としたもの)
       pullRequestUrl: string | null
+      // 窓のいちばん上にあるファイルと、その中で何行目から見せるか
       selected: string | null
+      offset: number
       comments: DiffReviewComment[]
       target: DiffReviewTarget | null
       collapsed: string[]

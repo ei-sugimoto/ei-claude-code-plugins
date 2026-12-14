@@ -78,21 +78,21 @@ test('差分を左右に描き、コメントを足してプロンプトへ渡�
     expect(await ui.find({ type: 'Text', text: /const b = 3/ })).toBeDefined()
 
     // 1回目のクリックは起点だけで入力欄は開かず、選択解除で消せる
-    await ui.press({ key: 'ln-R-1' })
+    await ui.press({ key: 'ln-R-1:src/a.ts' })
     expect(await ui.find({ key: 'inline-comment' })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /R1 を起点に選択中/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /src\/a.ts:R1 を起点に選択中/ })).toBeDefined()
     await ui.press({ key: 'anchor-cancel' })
-    expect(await ui.find({ type: 'Text', text: /R1 を起点に選択中/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /src\/a.ts:R1 を起点に選択中/ })).toBeUndefined()
 
     // 同じ行を2回押すと、その1行で入力欄が開く
-    await ui.press({ key: 'ln-L-2' })
-    await ui.press({ key: 'ln-L-2' })
+    await ui.press({ key: 'ln-L-2:src/a.ts' })
+    await ui.press({ key: 'ln-L-2:src/a.ts' })
     expect(await ui.find({ type: 'Text', text: /src\/a.ts:2 \(変更前\) にコメント/ })).toBeDefined()
 
     // 入力欄が開いているときに押すと起点を置き直し、別の行を押すと範囲で開く
-    await ui.press({ key: 'ln-R-1' })
+    await ui.press({ key: 'ln-R-1:src/a.ts' })
     expect(await ui.find({ key: 'inline-comment' })).toBeUndefined()
-    await ui.press({ key: 'ln-R-2' })
+    await ui.press({ key: 'ln-R-2:src/a.ts' })
     expect(await ui.find({ type: 'Text', text: /src\/a.ts:1-2 \(変更後\) にコメント/ })).toBeDefined()
     // 選択中の2行だけ背景色が付く
     const lit = (await ui.findAll({ type: 'Text' })).filter(t => t.props.backgroundColor === '#302714' && /const/.test(t.text ?? ''))
@@ -109,8 +109,8 @@ test('差分を左右に描き、コメントを足してプロンプトへ渡�
     // unified に切り替えると左右の列がなくなり、変更前と変更後の行番号が1行に並ぶ
     await ui.press({ key: 'view-unified' })
     expect(await ui.find({ type: 'Text', text: /^変更後$/ })).toBeUndefined()
-    expect(await ui.find({ key: 'ln-L-2' })).toBeDefined()
-    expect(await ui.find({ key: 'ln-R-2' })).toBeDefined()
+    expect(await ui.find({ key: 'ln-L-2:src/a.ts' })).toBeDefined()
+    expect(await ui.find({ key: 'ln-R-2:src/a.ts' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /R1-2: 3 ではなく 2 のはず/ })).toBeDefined()
     await ui.press({ key: 'view-split' })
     expect(await ui.find({ type: 'Text', text: /^変更後$/ })).toBeDefined()
@@ -231,33 +231,34 @@ test('差分のない行を展開ボタンで開く', async ($, on) => {
     origin: { kind: 'composer' },
     presentation: { isFullscreen: true, columns: 200 },
   })
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // 開いた行がすべて窓に入る高さにする
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 120 } } })
   const has = async (text: string) => (await ui.findAll({ type: 'Text' })).some(t => t.text?.trim() === text)
 
   // 先頭の26行は隠れていて、上へ開くボタンだけが出る (前に hunk がないので下へは出ない)
   expect(await has('line 26')).toBe(false)
-  expect(await ui.find({ key: 'expand-0-down' })).toBeUndefined()
-  await ui.press({ key: 'expand-0-up' })
+  expect(await ui.find({ key: 'expand-0-down:long.txt' })).toBeUndefined()
+  await ui.press({ key: 'expand-0-up:long.txt' })
   expect(await has('line 26')).toBe(true)
   expect(await has('line 7')).toBe(true)
   expect(await has('line 6')).toBe(false)
   // 残りが EXPAND_STEP 以下になるとまとめて開くボタンだけになり、開き切るとヘッダ行が消える
-  expect(await ui.find({ key: 'expand-0-up' })).toBeUndefined()
-  await ui.press({ key: 'expand-0-all' })
+  expect(await ui.find({ key: 'expand-0-up:long.txt' })).toBeUndefined()
+  await ui.press({ key: 'expand-0-all:long.txt' })
   expect(await has('line 1')).toBe(true)
-  expect(await ui.find({ key: 'hunk-0' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /@@ -27,7 \+27,7 @@/ })).toBeUndefined()
 
   // 末尾の27行は下へ開く
-  expect(await ui.find({ key: 'expand-1-up' })).toBeUndefined()
-  await ui.press({ key: 'expand-1-down' })
+  expect(await ui.find({ key: 'expand-1-up:long.txt' })).toBeUndefined()
+  await ui.press({ key: 'expand-1-down:long.txt' })
   expect(await has('line 53')).toBe(true)
   expect(await has('line 54')).toBe(false)
-  await ui.press({ key: 'expand-1-all' })
+  await ui.press({ key: 'expand-1-all:long.txt' })
   expect(await has('line 60')).toBe(true)
 
   // 開いた行にもコメントできる
-  await ui.press({ key: 'ln-R-3' })
-  await ui.press({ key: 'ln-R-3' })
+  await ui.press({ key: 'ln-R-3:long.txt' })
+  await ui.press({ key: 'ln-R-3:long.txt' })
   expect(await ui.find({ type: 'Text', text: /long.txt:3 \(変更後\) にコメント/ })).toBeDefined()
 
   // unified でも同じ行が出る
@@ -490,5 +491,152 @@ test('PR の URL を渡すと gh から取った差分を出す', async ($, on) 
   expect(await ui.find({ type: 'Text', text: /merge-base abc1234/ })).toBeDefined()
   await ui.press({ key: 'mode-pr' })
   expect(await ui.find({ type: 'Text', text: /PR #12/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('拡張子に合わせて本文の字句に色を付ける', async ($, on) => {
+  mock.store(on)
+  const TINT_DIFF = [
+    'diff --git a/cmd/main.go b/cmd/main.go',
+    '--- a/cmd/main.go',
+    '+++ b/cmd/main.go',
+    '@@ -1,2 +1,2 @@',
+    ' package main',
+    '-var n = 1 // old',
+    '+var n = "two"',
+    'diff --git a/infra/main.tf b/infra/main.tf',
+    '--- a/infra/main.tf',
+    '+++ b/infra/main.tf',
+    '@@ -1 +1 @@',
+    '-  count = 1',
+    '+  count = 2',
+    'diff --git a/notes.txt b/notes.txt',
+    '--- a/notes.txt',
+    '+++ b/notes.txt',
+    '@@ -1 +1 @@',
+    '-let n = 1',
+    '+let n = 2',
+  ].join('\n')
+  on('process.run', (_, e) => ({ value: e.argv.slice(1).join(' ').startsWith('diff ') ? ok(TINT_DIFF) : fakeGit(e.argv) }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await $.command.run({
+    command: 'diff-review',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 200 },
+  })
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const colored = async (word: string) =>
+      (await ui.findAll({ type: 'Text' })).filter(t => t.text.trim() === word).map(t => t.props.color)
+
+    for (const shape of ['view-split', 'view-unified'] as const) {
+      await ui.press({ key: shape })
+      // 行の文字はそのまま1つの Text として読め、字句だけが入れ子の Text で色を持つ
+      expect(await ui.find({ type: 'Text', text: /^\+var n = "two"\s*$/ })).toBeDefined()
+      expect(await colored('var')).toEqual(['#ff7b72', '#ff7b72'])
+      expect(await colored('"two"')).toEqual(['#a5d6ff'])
+      expect(await colored('// old')).toEqual(['#9198a1'])
+      expect(await colored('count')).toEqual(['#7ee787', '#7ee787'])
+      // 知らない拡張子は色を付けない
+      expect(await ui.find({ type: 'Text', text: /^\+let n = 2\s*$/ })).toBeDefined()
+      expect(await colored('let')).toEqual([])
+    }
+    await ui.press({ key: 'view-split' })
+    await ui.unmount()
+  }
+})
+
+// 20 ファイルに 40 行ずつ足した差分。1ファイルでも窓には入りきらない
+const MANY_DIFF = Array.from({ length: 20 }, (_, f) => {
+  const name = `pkg/f${String(f).padStart(2, '0')}.go`
+  return [
+    `diff --git a/${name} b/${name}`,
+    `--- a/${name}`,
+    `+++ b/${name}`,
+    '@@ -0,0 +1,40 @@',
+    ...Array.from({ length: 40 }, (_, i) => `+func F${f}x${i}() int { return ${i} }`),
+  ]
+})
+  .flat()
+  .join('\n')
+
+test('全ファイルを続けて並べ、見えている分だけ描いてスクロールで次のファイルへ進む', async ($, on) => {
+  mock.store(on)
+  on('process.run', (_, e) => ({ value: e.argv.slice(1).join(' ').startsWith('diff ') ? ok(MANY_DIFF) : fakeGit(e.argv) }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  // 窓が端にあって動けないときだけ、ペイン自体のスクロール (エンジン) に回ってくる
+  let passed = 0
+  on('ui.scroll', () => {
+    passed++
+    return {}
+  })
+  await $.command.run({
+    command: 'diff-review',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 200 },
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 160 } })
+  const has = async (key: string) => (await ui.find({ key })) !== undefined
+  const heading = async () => (await ui.findAll({ type: 'Text' })).find(t => /\(\d+\/20\)/.test(t.text))?.text.trim()
+  const scroll = (by: number) =>
+    $.ui.scroll({ component: 'Pane', requestId: 'diff-review', offset: 0, by, bodyRows: 40, contentRows: 40, origin: { kind: 'person' } })
+
+  for (const shape of ['view-split', 'view-unified'] as const) {
+    passed = 0
+    await ui.press({ key: shape })
+    await ui.press({ key: 'file-pkg/f00.go' })
+    // 先頭のファイルの後ろの行と、次のファイルは窓に入らない。描く要素は窓の分だけ
+    expect(await heading()).toBe('pkg/f00.go (1/20)')
+    expect(await has('ln-R-1:pkg/f00.go')).toBe(true)
+    expect(await has('ln-R-35:pkg/f00.go')).toBe(false)
+    expect(await has('ln-R-1:pkg/f01.go')).toBe(false)
+    expect((await ui.findAll({})).length).toBeLessThan(1500)
+
+    // 下へ送ると、同じ並びの続きとして次のファイルが出てくる
+    await scroll(10)
+    expect(await has('ln-R-1:pkg/f00.go')).toBe(false)
+    expect(await has('ln-R-35:pkg/f00.go')).toBe(true)
+    await scroll(10)
+    expect(await has('ln-R-40:pkg/f00.go')).toBe(true)
+    expect(await has('ln-R-1:pkg/f01.go')).toBe(true)
+    expect(await heading()).toBe('pkg/f00.go (1/20)')
+    // ページ送り (ペインの行数ぶん) は窓の行数に読み替える
+    await scroll(40)
+    expect(await heading()).toBe('pkg/f01.go (2/20)')
+    await scroll(-40)
+    await scroll(-10)
+    await scroll(-10)
+    expect(await has('ln-R-1:pkg/f00.go')).toBe(true)
+    // 先頭でさらに上へ送ったときだけ、ペイン自体のスクロールに任せる
+    expect(passed).toBe(0)
+    await scroll(-1)
+    expect(passed).toBe(1)
+
+    // j / k とサイドバーは、そのファイルの先頭へ飛ぶ
+    await ui.press({ key: 'next-file' })
+    expect(await heading()).toBe('pkg/f01.go (2/20)')
+    expect(await has('ln-R-1:pkg/f01.go')).toBe(true)
+    await ui.press({ key: 'prev-file' })
+    expect(await heading()).toBe('pkg/f00.go (1/20)')
+    await ui.press({ key: 'file-pkg/f19.go' })
+    expect(await heading()).toBe('pkg/f19.go (20/20)')
+    expect(await has('ln-R-1:pkg/f19.go')).toBe(true)
+    expect(await has('ln-R-40:pkg/f19.go')).toBe(false)
+    // 飛んだ先でも色が付く
+    const names = (await ui.findAll({ type: 'Text' })).filter(t => t.text === 'F19x0')
+    expect(names.map(t => t.props.color)).toEqual(['#d2a8ff'])
+    // 下へは最後の行が窓に入るところまでで止まり、上へは戻れる
+    await scroll(40)
+    expect(await heading()).toBe('pkg/f19.go (20/20)')
+    expect(await has('ln-R-40:pkg/f19.go')).toBe(true)
+    expect(passed).toBe(1)
+    await scroll(1)
+    expect(passed).toBe(2)
+    await scroll(-40)
+    expect(await has('ln-R-40:pkg/f18.go')).toBe(true)
+  }
   await ui.unmount()
 })

@@ -19,7 +19,7 @@ export const sanitize = (text: string): string =>
   text.replace(/\t/g, '  ').replace(/[\u0000-\u001f\u007f]/g, '')
 
 // 全角文字 (CJK、全角記号、絵文字) を2セルとして数える
-const cellWidth = (char: string): number => {
+export const cellWidth = (char: string): number => {
   const code = char.codePointAt(0) ?? 0
   return (code >= 0x1100 && code <= 0x115f) ||
     (code >= 0x2e80 && code <= 0xa4cf) ||

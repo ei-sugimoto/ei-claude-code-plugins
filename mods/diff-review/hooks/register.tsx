@@ -5,7 +5,6 @@ import type {
   DiffReviewCell,
   DiffReviewComment,
   DiffReviewFile,
-  DiffReviewRow,
   DiffReviewMode,
   DiffReviewSide,
   DiffReviewSnapshot,
@@ -14,14 +13,11 @@ import type {
 } from '../types'
 import {
   buildTree,
-  commentKey,
   displayWidth,
-  EXPAND_STEP,
   expansionKey,
   fillWidth,
   fitWidth,
   formatComments,
-  gapsOf,
   headerOf,
   HEADER_LINES,
   isGeneratedHeader,
@@ -35,14 +31,14 @@ import {
   parseCheckAttr,
   parseCommentInput,
   parseUnifiedDiff,
-  revealGap,
   sanitize,
   sidebarWidth,
   splitLines,
-  toUnified,
   untrackedFile,
-  wrapWidth,
 } from './diff'
+import type { Span, TokenKind } from './highlight'
+import { EDITOR_ROWS, countRows, fileItems, makeLayout, moveBy, positionAt, sliceStart, topOf, windowItems } from './layout'
+import type { DiffItem, ExpandButton, Layout, LayoutOptions, SplitSide } from './layout'
 
 const PANE = 'diff-review'
 const MAX_UNTRACKED = 30
@@ -53,6 +49,7 @@ const GUTTER = 5
 // 選択中の行の背景。赤や緑の文字が読める暗めの青
 const SELECTED_BG = '#302714'
 const CURRENT_FILE_BG = '#262c36'
+const FILE_HEADER_BG = '#262c36'
 const DIFF_BG = {
   add: { line: '#12261e', num: '#1c4428' },
   del: { line: '#25171c', num: '#542426' },
@@ -63,10 +60,27 @@ const EMPTY_BG = '#151b23'
 const CANVAS_BG = '#0d1117'
 const FG = '#f0f6fc'
 const MUTED = '#9198a1'
+// 字句の色。背景と同じく GitHub の暗いテーマに合わせ、追加行と削除行の背景の上でも読める色にする
+const TOKEN_COLOR: Record<Exclude<TokenKind, 'plain'>, string> = {
+  keyword: '#ff7b72',
+  string: '#a5d6ff',
+  comment: '#9198a1',
+  number: '#79c0ff',
+  constant: '#79c0ff',
+  type: '#ffa657',
+  function: '#d2a8ff',
+  property: '#7ee787',
+}
 
 const mode = atom({ plugin: 'diff-review', key: 'mode' } as const, 'branch')
 const snapshot = atom({ plugin: 'diff-review', key: 'snapshot' } as const, null)
+// 窓のいちばん上にあるファイルと、そのファイルの中で何行目から見せるか。全ファイルを縦に並べ、見えている分だけ描く
 const selected = atom({ plugin: 'diff-review', key: 'selected' } as const, null)
+const offset = atom({ plugin: 'diff-review', key: 'offset' } as const, 0)
+// 直前に描いたときの行の並びと窓の行数。スクロールで動ける範囲を決めるのに使う。リロードで消えるが、描き直しで入る
+let drawn: { layout: Layout; windowRows: number } | null = null
+// ファイルごとの行数。スクロールのたびに全ファイルを数え直さないよう、数えた条件 (sig) が同じ間は使い回す
+const rowCounts = new Map<string, { sig: string; count: number }>()
 const comments = atom({ plugin: 'diff-review', key: 'comments' } as const, [])
 // pr モードで見る PR の URL。/diff-review pr <url> で入れる
 const pullRequestUrl = atom({ plugin: 'diff-review', key: 'pullRequestUrl' } as const, null)
@@ -191,8 +205,9 @@ const loadSources = ($: EngineInterface, root: string, files: DiffReviewFile[]):
     }),
   )
 
+// 見せるファイルを、サイドバーの木と同じ順に並べる。上から続けて描くので、一覧と差分の並びを揃える
 const visibleFiles = (files: readonly DiffReviewFile[], isShown: boolean): DiffReviewFile[] =>
-  isShown ? [...files] : files.filter(f => f.isGenerated !== true)
+  buildTree(isShown ? files : files.filter(f => f.isGenerated !== true), []).flatMap(row => (row.kind === 'file' ? [row.file] : []))
 
 const gh = async ($: EngineInterface, args: string[]) => {
   try {
@@ -265,8 +280,17 @@ const takeSnapshot = async (
 
 let isRefreshing = false
 
+// 見ていたファイルがなくなったら先頭に戻す。残っていれば、その中の位置もそのままにする
 const reselect = async ($: EngineInterface, files: readonly DiffReviewFile[]) => {
-  await update($, selected, path => (path !== null && files.some(f => f.path === path) ? path : (files[0]?.path ?? null)))
+  const path = await read($, selected)
+  if (path !== null && files.some(f => f.path === path)) return
+  await update($, selected, () => files[0]?.path ?? null)
+  await update($, offset, () => 0)
+}
+
+const moveTo = async ($: EngineInterface, path: string | null, rows: number) => {
+  await update($, selected, () => path)
+  await update($, offset, () => rows)
 }
 
 const refresh = async ($: EngineInterface): Promise<void> => {
@@ -274,7 +298,7 @@ const refresh = async ($: EngineInterface): Promise<void> => {
   isRefreshing = true
   try {
     const next = await takeSnapshot($, await read($, mode), await read($, baseBranch), await read($, pullRequestUrl))
-    await update($, snapshot, () => next)
+    await update($, snapshot, () => ({ ...next, id: newId() }))
     await reselect($, visibleFiles(next.files, await read($, showGenerated)))
   } finally {
     isRefreshing = false
@@ -373,6 +397,17 @@ export const register: Register = on => {
     return result
   })
 
+  // ホイールやページ送りのキーで、ペインではなく自前の窓を動かす。窓が端まで来ていたら、ペイン自体のスクロールに任せる
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    if (drawn === null || e.origin.kind !== 'person') return next(e)
+    // ページ送りはペインの行数で届くので、窓の行数に読み替える
+    const by = Math.abs(e.by) >= e.bodyRows ? Math.sign(e.by) * Math.max(1, drawn.windowRows - 2) : e.by
+    const moved = moveBy(drawn.layout, { path: await read($, selected), offset: await read($, offset) }, by, drawn.windowRows)
+    if (moved === null) return next(e)
+    await moveTo($, moved.path, moved.offset)
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     // mobile には Input と Select がないので、端末かデスクトップで開くよう案内だけ出す
     if (e.surface === 'mobile') {
@@ -382,7 +417,7 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
     const current = await read($, mode)
     const snap = await read($, snapshot)
-    const path = await read($, selected)
+    const position = { path: await read($, selected), offset: await read($, offset) }
     // $.state はリロードをまたいで残るので、行範囲になる前の形で保存されたコメントは捨てる
     const notes = (await read($, comments)).filter(note => typeof note.start === 'number')
     const aimed = await read($, target)
@@ -414,16 +449,74 @@ export const register: Register = on => {
     const sideWidth = hasSidebar ? sidebarWidth([sidebarTitle, ...tree.map(t => t.label + t.suffix)], columns) : 0
     const diffWidth = hasSidebar ? columns - sideWidth - 1 : columns
     const half = Math.floor((diffWidth - 1) / 2)
-    const file = files.find(f => f.path === path) ?? null
+    const unifiedGutter = (GUTTER - 1) * 2 + 2
 
-    // 本文は範囲の最終行の下に出し、範囲内の行には印を付ける
-    const byEndLine = new Map<string, DiffReviewComment[]>()
+    // 差分の窓に使える行数。ペインの行数から、窓の上下にいつも出ている行 (ボタンの行、比較元、base、入力欄、コメントの一覧など) を引く
+    const headRows = shape === 'split' ? 3 : 2
+    const generatedLabel = isGeneratedShown ? `生成ファイルを隠す (${generatedCount})` : `生成ファイルを表示 (${generatedCount})`
+    // いちばん上のボタンの行は、幅が足りないと最後のボタンが2行に折り返す。端末のボタンは "[ ラベル ]" と描かれ、間は1セル空く
+    const toolbar = [
+      'b: branch',
+      'u: uncommitted',
+      ...(hasPullRequest ? ['PR'] : []),
+      'r: 更新',
+      'p: split',
+      'n: unified',
+      ...(isWideEnough ? ['f: ファイル一覧'] : []),
+      ...(generatedCount > 0 ? [`g: ${generatedLabel}`] : []),
+      ...(e.props.placement !== 'full' ? ['m: 全画面'] : []),
+      'q: 閉じる',
+    ]
+    const separators = generatedCount > 0 ? 3 : 2
+    const toolbarWidth = toolbar.reduce((sum, label) => sum + displayWidth(label) + 5, 0) + separators * 2 - 1
+    const chromeRows =
+      (toolbarWidth > columns ? 3 : 2) + (current === 'branch' ? 1 : 0) + (snap?.error != null ? 1 : 0) + (hasSidebar ? 0 : 1) + headRows + 3 + notes.length
+    const windowRows = Math.max(5, e.props.scroll.bodyRows - chromeRows)
+
+    const optionsOf = (isTinted: boolean): LayoutOptions => ({
+      shape,
+      bodyWidth: shape === 'split' ? half - GUTTER : diffWidth - unifiedGutter,
+      commentWidth: diffWidth,
+      expanded: opened,
+      notes,
+      target: aimed,
+      isTinted,
+    })
+    // 行数に効くものが変わったら数え直す。取り直した差分は id が変わる
+    const sigOf = (one: DiffReviewFile): string =>
+      JSON.stringify([
+        snap?.id ?? null,
+        shape,
+        diffWidth,
+        notes.filter(note => note.path === one.path),
+        aimed !== null && aimed.isEditing && aimed.path === one.path ? aimed : null,
+        Object.entries(opened).filter(([key]) => key.startsWith(`${one.path}\u0000`)),
+      ])
+    const counts = files.map(one => {
+      const sig = sigOf(one)
+      const cached = rowCounts.get(one.path)
+      if (snap?.id !== undefined && cached?.sig === sig) return cached.count
+      const count = countRows(fileItems(one, optionsOf(false)))
+      rowCounts.set(one.path, { sig, count })
+      return count
+    })
+    for (const known of [...rowCounts.keys()]) if (!files.some(f => f.path === known)) rowCounts.delete(known)
+    const layout = makeLayout(files.map(f => f.path), counts)
+    drawn = { layout, windowRows }
+    const top = topOf(layout, position)
+    const path = positionAt(layout, top).path
+    const fileIndex = files.findIndex(f => f.path === path)
+    const file = files[fileIndex] ?? null
+    const shown = windowItems(layout, top, windowRows, index => {
+      const one = files[index]
+      return one === undefined ? [] : fileItems(one, optionsOf(true))
+    })
+
     const noted = new Set<string>()
     for (const note of notes) {
-      const key = commentKey(note.path, note.side, note.end)
-      byEndLine.set(key, [...(byEndLine.get(key) ?? []), note])
-      for (let line = note.start; line <= note.end; line++) noted.add(commentKey(note.path, note.side, line))
+      for (let line = note.start; line <= note.end; line++) noted.add(`${note.path}\u0000${note.side}${line}`)
     }
+    const hasNoteAt = (notePath: string, side: DiffReviewSide, line: number) => noted.has(`${notePath}\u0000${side}${line}`)
 
     const setMode = (value: DiffReviewMode) => async () => {
       await update($, mode, () => value)
@@ -431,81 +524,100 @@ export const register: Register = on => {
       await refresh($)
     }
 
-    const aim = async (path: string, side: DiffReviewSide, line: number) => {
-      const next = nextTarget(aimed, path, side, line)
+    const aim = async (aimPath: string, side: DiffReviewSide, line: number) => {
+      const next = nextTarget(aimed, aimPath, side, line)
       await update($, target, () => next)
       if (!next.isEditing) return
       // フォーカスを移せない場面 (ペインがキーを持っていない等) でも入力欄は開いたままにする
       await $.ui.focus({ requestId: PANE, key: INLINE_INPUT }).catch(() => undefined)
     }
 
-    // 記号のあとの本文を幅 width で折り返し、2行目以降は記号の列を空ける。切り詰めると見えないコードが出るので、いつも折り返す
-    const bodyLines = (sign: string, text: string, width: number): string[] =>
-      wrapWidth(text, width - 1).map((chunk, i) => `${i === 0 ? sign : ' '}${chunk}`)
+    // 1行ぶんの本文。色の付く字句だけを入れ子の Text にし、ほかは地の文字色で描く
+    const body = (line: readonly Span[], bg: string, isTarget: boolean) => (
+      <Text color={FG} backgroundColor={bg} bold={isTarget} wrap="truncate-end">
+        {line.map(part => (part.kind === 'plain' ? part.text : <Text color={TOKEN_COLOR[part.kind]}>{part.text}</Text>))}
+      </Text>
+    )
 
-    const signOf = (kind: DiffReviewCell['kind']) => (kind === 'add' ? '+' : kind === 'del' ? '-' : ' ')
+    // 行番号のボタン。ほかのファイルの同じ行番号と区別できるよう、キーにパスを入れる
+    const lineButton = (linePath: string, side: DiffReviewSide, no: number, isLit: boolean) => (
+      <Button
+        key={`ln-${side}-${no}:${linePath}`}
+        label={String(no).padStart(GUTTER - 1)}
+        plain
+        dimColor={!isLit}
+        onPress={() => aim(linePath, side, no)}
+      />
+    )
 
-    const cellLines = (value: DiffReviewCell | null): string[] =>
-      value === null ? [] : bodyLines(signOf(value.kind), value.text, half - GUTTER)
-
-    // 左右で折り返した行数が違うときは、短い側を height 行まで空行で埋めて高さを揃える
-    const cell = (path: string, side: DiffReviewSide, value: DiffReviewCell | null, lines: readonly string[], height: number) => {
-      if (value === null) {
-        return (
-          <Box width={half} flexDirection="column" backgroundColor={EMPTY_BG}>
-            {Array.from({ length: height }, () => (
-              <Text backgroundColor={EMPTY_BG}>{' '.repeat(half)}</Text>
-            ))}
-          </Box>
-        )
-      }
-      const isTarget = isInRange(aimed, path, side, value.no)
-      const hasNote = noted.has(commentKey(path, side, value.no))
-      const tone = value.kind === 'ctx' ? undefined : DIFF_BG[value.kind]
+    const splitSide = (sidePath: string, side: DiffReviewSide, value: SplitSide | null) => {
+      if (value === null) return <Text backgroundColor={EMPTY_BG}>{' '.repeat(half)}</Text>
+      const { cell } = value
+      const isTarget = isInRange(aimed, sidePath, side, cell.no)
+      const hasNote = hasNoteAt(sidePath, side, cell.no)
+      const tone = cell.kind === 'ctx' ? undefined : DIFF_BG[cell.kind]
       const bg = isTarget ? SELECTED_BG : (tone?.line ?? CANVAS_BG)
       const numBg = isTarget ? SELECTED_BG : (tone?.num ?? CANVAS_BG)
-      const padded = [...lines, ...Array.from({ length: height - lines.length }, () => ' '.repeat(half - GUTTER))]
       return (
-        <Box width={half} flexDirection="column" backgroundColor={bg}>
-          {padded.map((line, i) => (
-            <Box flexDirection="row" backgroundColor={bg}>
-              {i === 0 ? (
-                <Box backgroundColor={numBg}>
-                  <Button
-                    key={`ln-${side}-${value.no}`}
-                    label={String(value.no).padStart(GUTTER - 1)}
-                    plain
-                    dimColor={tone === undefined && !isTarget && !hasNote}
-                    onPress={() => aim(path, side, value.no)}
-                  />
-                </Box>
-              ) : (
-                <Text backgroundColor={numBg}>{' '.repeat(GUTTER - 1)}</Text>
-              )}
-              <Text color={isTarget ? 'cyan' : 'yellow'} backgroundColor={numBg} bold={isTarget}>
-                {i === 0 && isTarget ? '>' : i === 0 && hasNote ? '*' : ' '}
-              </Text>
-              <Text color={FG} backgroundColor={bg} bold={isTarget} wrap="truncate-end">
-                {line}
-              </Text>
-            </Box>
-          ))}
+        <Box width={half} flexDirection="row" backgroundColor={bg}>
+          {value.isFirst ? (
+            <Box backgroundColor={numBg}>{lineButton(sidePath, side, cell.no, tone !== undefined || isTarget || hasNote)}</Box>
+          ) : (
+            <Text backgroundColor={numBg}>{' '.repeat(GUTTER - 1)}</Text>
+          )}
+          <Text color={isTarget ? 'cyan' : 'yellow'} backgroundColor={numBg} bold={isTarget}>
+            {value.isFirst && isTarget ? '>' : value.isFirst && hasNote ? '*' : ' '}
+          </Text>
+          {body(value.spans, bg, isTarget)}
+        </Box>
+      )
+    }
+
+    // unified は変更前と変更後の行番号を2列並べ、どちらを押してもその側の行を選ぶ
+    const unifiedLine = (linePath: string, item: Extract<DiffItem, { kind: 'unified' }>) => {
+      const isTarget =
+        (item.oldNo !== null && isInRange(aimed, linePath, 'L', item.oldNo)) ||
+        (item.newNo !== null && isInRange(aimed, linePath, 'R', item.newNo))
+      const hasNote =
+        (item.oldNo !== null && hasNoteAt(linePath, 'L', item.oldNo)) || (item.newNo !== null && hasNoteAt(linePath, 'R', item.newNo))
+      const tone = item.tone === 'ctx' ? undefined : DIFF_BG[item.tone]
+      const bg = isTarget ? SELECTED_BG : (tone?.line ?? CANVAS_BG)
+      const numBg = isTarget ? SELECTED_BG : (tone?.num ?? CANVAS_BG)
+      const isLit = tone !== undefined || isTarget || hasNote
+      const number = (side: DiffReviewSide, no: number | null) =>
+        no === null ? (
+          <Text backgroundColor={numBg}>{' '.repeat(GUTTER - 1)}</Text>
+        ) : (
+          <Box backgroundColor={numBg}>{lineButton(linePath, side, no, isLit)}</Box>
+        )
+      return (
+        <Box flexDirection="row" backgroundColor={bg}>
+          {item.isFirst ? (
+            [number('L', item.oldNo), <Text backgroundColor={numBg}> </Text>, number('R', item.newNo)]
+          ) : (
+            <Text backgroundColor={numBg}>{' '.repeat(unifiedGutter - 1)}</Text>
+          )}
+          <Text color={isTarget ? 'cyan' : 'yellow'} backgroundColor={numBg} bold={isTarget}>
+            {item.isFirst && isTarget ? '>' : item.isFirst && hasNote ? '*' : ' '}
+          </Text>
+          {body(item.spans, bg, isTarget)}
         </Box>
       )
     }
 
     const submitInline = async (value: string) => {
-      const body = value.trim()
-      if (aimed === null || !aimed.isEditing || body === '') return
+      const text = value.trim()
+      if (aimed === null || !aimed.isEditing || text === '') return
       const { path: notePath, side, start, end } = aimed
-      const note: DiffReviewComment = { id: newId(), path: notePath, side, start, end, body }
+      const note: DiffReviewComment = { id: newId(), path: notePath, side, start, end, body: text }
       await update($, comments, list => [...list, note])
       await update($, target, () => null)
     }
 
+    // 高さは EDITOR_ROWS 行 (枠線2行、見出し、入力欄、キャンセル)
     const inlineEditor = (aimedAt: DiffReviewTarget) => (
-      <Box flexDirection="column" marginLeft={GUTTER + 1} borderStyle="round" borderColor="cyan" paddingX={1}>
-        <Text dimColor>
+      <Box flexDirection="column" height={EDITOR_ROWS} marginLeft={GUTTER + 1} borderStyle="round" borderColor="cyan" paddingX={1}>
+        <Text dimColor wrap="truncate-end">
           {aimedAt.path}:{lineLabel(aimedAt.start, aimedAt.end)} ({aimedAt.side === 'L' ? '変更前' : '変更後'}) にコメント
         </Text>
         <Input key={INLINE_INPUT} placeholder="コメントを書いて Enter" submitLabel="追加" autoFocus onSubmit={submitInline} />
@@ -515,116 +627,23 @@ export const register: Register = on => {
       </Box>
     )
 
-    // 行の下に出すもの: その行で終わるコメントと、その行で終わる選択範囲の入力欄
-    const under = (path: string, oldNo: number | null, newNo: number | null) => {
-      const attached = [
-        ...(oldNo !== null ? (byEndLine.get(commentKey(path, 'L', oldNo)) ?? []) : []),
-        ...(newNo !== null ? (byEndLine.get(commentKey(path, 'R', newNo)) ?? []) : []),
-      ]
-      const isEditing =
-        aimed !== null &&
-        aimed.isEditing &&
-        aimed.path === path &&
-        ((aimed.side === 'L' && oldNo === aimed.end) || (aimed.side === 'R' && newNo === aimed.end))
-      return [
-        ...attached.map(note => (
-          <Text color="yellow" wrap="wrap">
-            {'      '}
-            {note.side}
-            {lineLabel(note.start, note.end)}: {note.body}
-          </Text>
-        )),
-        ...(isEditing && aimed !== null ? [inlineEditor(aimed)] : []),
-      ]
-    }
-
-    // unified は変更前と変更後の行番号を2列並べ、どちらを押してもその側の行を選ぶ
-    const lineNumber = (path: string, side: DiffReviewSide, no: number | null, isLit: boolean, numBg: string | undefined) =>
-      no === null ? (
-        <Text backgroundColor={numBg}>{' '.repeat(GUTTER - 1)}</Text>
-      ) : (
-        <Box backgroundColor={numBg}>
-          <Button
-            key={`ln-${side}-${no}`}
-            label={String(no).padStart(GUTTER - 1)}
-            plain
-            dimColor={!isLit}
-            onPress={() => aim(path, side, no)}
-          />
-        </Box>
-      )
-
-    const unifiedRows = (shown: DiffReviewFile, rows: readonly DiffReviewRow[], prefix: string) =>
-      toUnified({ header: '', rows: [...rows] }).flatMap((line, i) => {
-        const isTarget =
-          (line.oldNo !== null && isInRange(aimed, shown.path, 'L', line.oldNo)) ||
-          (line.newNo !== null && isInRange(aimed, shown.path, 'R', line.newNo))
-        const hasNote =
-          (line.oldNo !== null && noted.has(commentKey(shown.path, 'L', line.oldNo))) ||
-          (line.newNo !== null && noted.has(commentKey(shown.path, 'R', line.newNo)))
-        const tone = line.kind === 'ctx' ? undefined : DIFF_BG[line.kind]
-        const bg = isTarget ? SELECTED_BG : (tone?.line ?? CANVAS_BG)
-        const numBg = isTarget ? SELECTED_BG : (tone?.num ?? CANVAS_BG)
-        const isLit = tone !== undefined || isTarget || hasNote
-        const gutter = (GUTTER - 1) * 2 + 2
-        return [
-          ...bodyLines(signOf(line.kind), line.text, diffWidth - gutter).map((body, part) => (
-            <Box flexDirection="row" key={`uni-${prefix}-${i}-${part}`} backgroundColor={bg}>
-              {part === 0 ? (
-                [
-                  lineNumber(shown.path, 'L', line.oldNo, isLit, numBg),
-                  <Text backgroundColor={numBg}> </Text>,
-                  lineNumber(shown.path, 'R', line.newNo, isLit, numBg),
-                ]
-              ) : (
-                <Text backgroundColor={numBg}>{' '.repeat(gutter - 1)}</Text>
-              )}
-              <Text color={isTarget ? 'cyan' : 'yellow'} backgroundColor={numBg} bold={isTarget}>
-                {part === 0 && isTarget ? '>' : part === 0 && hasNote ? '*' : ' '}
-              </Text>
-              <Text color={FG} backgroundColor={bg} bold={isTarget} wrap="truncate-end">
-                {body}
-              </Text>
-            </Box>
-          )),
-          ...under(shown.path, line.oldNo, line.newNo),
-        ]
-      })
-
-    const splitRows = (shown: DiffReviewFile, rows: readonly DiffReviewRow[], prefix: string) =>
-      rows.flatMap((row, r) => {
-        const left = cellLines(row.left)
-        const right = cellLines(row.right)
-        const height = Math.max(1, left.length, right.length)
-        return [
-          <Box flexDirection="row" key={`row-${prefix}-${r}`}>
-            {cell(shown.path, 'L', row.left, left, height)}
-            <Box flexDirection="column">
-              {Array.from({ length: height }, () => (
-                <Text color={MUTED} backgroundColor={CANVAS_BG}>│</Text>
-              ))}
-            </Box>
-            {cell(shown.path, 'R', row.right, right, height)}
-          </Box>,
-          ...under(shown.path, row.left?.no ?? null, row.right?.no ?? null),
-        ]
-      })
-
-    const rowsOf = (shown: DiffReviewFile, rows: readonly DiffReviewRow[], prefix: string) =>
-      shape === 'unified' ? unifiedRows(shown, rows, prefix) : splitRows(shown, rows, prefix)
-
-    const expand = (key: string, top: number, bottom: number) =>
-      update($, expanded, all => ({ ...all, [key]: { top, bottom } }))
+    const expand = (key: string, topRows: number, bottomRows: number) =>
+      update($, expanded, all => ({ ...all, [key]: { top: topRows, bottom: bottomRows } }))
 
     // hunk のヘッダ行。前に隠れた行があれば、GitHub と同じく展開ボタンを並べる
-    const hunkHeader = (index: number, header: string, buttons: { key: string; label: string; onPress: () => unknown }[]) => {
+    const hunkHeader = (hunkPath: string, index: number, header: string, buttons: readonly ExpandButton[]) => {
       const used = buttons.reduce((sum, button) => sum + displayWidth(button.label) + 1, 0)
       return (
-        <Box flexDirection="row" key={`hunk-${index}`} backgroundColor={HUNK_BG}>
+        <Box flexDirection="row" backgroundColor={HUNK_BG}>
           <Text backgroundColor={HUNK_NUM_BG}>{' '.repeat(GUTTER)}</Text>
           {buttons.flatMap(button => [
             <Text backgroundColor={HUNK_BG}> </Text>,
-            <Button key={button.key} label={button.label} plain onPress={button.onPress} />,
+            <Button
+              key={`expand-${index}-${button.id}:${hunkPath}`}
+              label={button.label}
+              plain
+              onPress={() => expand(expansionKey(hunkPath, index), button.top, button.bottom)}
+            />,
           ])}
           <Text color={MUTED} backgroundColor={HUNK_BG}>
             {fillWidth(` ${header}`, diffWidth - GUTTER - used)}
@@ -633,47 +652,42 @@ export const register: Register = on => {
       )
     }
 
-    // index 番目の hunk の前 (hunks.length なら最後の hunk の後) に隠れた行と、その展開ボタン
-    //   隠れた行が残っていれば、上 (前の hunk の続き) と下 (次の hunk の手前) から EXPAND_STEP 行ずつ開ける
-    //   すべて開いたら、間のヘッダ行も消して前後をつなげる
-    const gapBlock = (shown: DiffReviewFile, index: number, header: string | null) => {
-      const gap = gapsOf(shown).find(g => g.index === index)
-      if (gap === undefined || shown.source == null) return header === null ? [] : [hunkHeader(index, header, [])]
-      const key = expansionKey(shown.path, index)
-      const state = opened[key] ?? { top: 0, bottom: 0 }
-      const revealed = revealGap(gap, shown.source, state)
-      const size = revealed.top.length + revealed.bottom.length + revealed.hidden
-      const isFirst = index === 0
-      const isLast = index === shown.hunks.length
-      const buttons =
-        revealed.hidden === 0
-          ? []
-          : revealed.hidden <= EXPAND_STEP
-            ? [{ key: `expand-${index}-all`, label: `${revealed.hidden}行を展開`, onPress: () => expand(key, size, 0) }]
-            : [
-                ...(isFirst ? [] : [{ key: `expand-${index}-down`, label: `下へ${EXPAND_STEP}行`, onPress: () => expand(key, state.top + EXPAND_STEP, state.bottom) }]),
-                ...(isLast ? [] : [{ key: `expand-${index}-up`, label: `上へ${EXPAND_STEP}行`, onPress: () => expand(key, state.top, state.bottom + EXPAND_STEP) }]),
-                { key: `expand-${index}-all`, label: `すべて (${revealed.hidden}行)`, onPress: () => expand(key, size, 0) },
-              ]
-      const isHeaderShown = header !== null ? size === 0 || revealed.hidden > 0 : revealed.hidden > 0
-      return [
-        ...rowsOf(shown, revealed.top, `gap-${index}-top`),
-        ...(isHeaderShown ? [hunkHeader(index, header ?? '', buttons)] : []),
-        ...rowsOf(shown, revealed.bottom, `gap-${index}-bottom`),
-      ]
+    // ファイルの先頭の行。スクロールしていくと、ここから次のファイルの差分が始まる
+    const fileHeader = (one: DiffReviewFile) => {
+      const added = ` +${one.added}`
+      const removed = one.isUntracked ? ' new' : ` -${one.removed}`
+      const gen = one.isGenerated === true ? ' gen ' : ' '
+      return (
+        <Box flexDirection="row" backgroundColor={FILE_HEADER_BG}>
+          <Text bold color={FG} backgroundColor={FILE_HEADER_BG}>
+            {fillWidth(` ${one.path}`, Math.max(4, diffWidth - displayWidth(added + removed + gen)))}
+          </Text>
+          <Text color="green" backgroundColor={FILE_HEADER_BG}>
+            {added}
+          </Text>
+          <Text color={one.isUntracked ? 'cyan' : 'red'} backgroundColor={FILE_HEADER_BG}>
+            {removed}
+          </Text>
+          <Text dimColor backgroundColor={FILE_HEADER_BG}>
+            {gen}
+          </Text>
+        </Box>
+      )
     }
 
-    const fileView = (shown: DiffReviewFile) => {
-      if (shown.isBinary) return <Text dimColor>バイナリファイルのため表示しません</Text>
-      if (shown.hunks.length === 0) return <Text dimColor>表示できる差分がありません (モード変更やリネームのみ)</Text>
+    const draw = ({ path: itemPath, item }: { path: string; item: DiffItem }) => {
+      if (item.kind === 'file') return fileHeader(item.file)
+      if (item.kind === 'info') return <Text dimColor wrap="truncate-end">{item.text}</Text>
+      if (item.kind === 'hunk') return hunkHeader(itemPath, item.index, item.header, item.buttons)
+      if (item.kind === 'unified') return unifiedLine(itemPath, item)
+      if (item.kind === 'comment') return <Text color="yellow" wrap="truncate-end">{item.text}</Text>
+      if (item.kind === 'editor') return aimed === null ? <Text> </Text> : inlineEditor(aimed)
+      if (item.kind === 'blank') return <Text> </Text>
       return (
-        <Box flexDirection="column">
-          {shown.hunks.flatMap((hunk, hunkIndex) => [
-            ...gapBlock(shown, hunkIndex, hunk.header),
-            ...rowsOf(shown, hunk.rows, `${hunkIndex}`),
-          ])}
-          {gapBlock(shown, shown.hunks.length, null)}
-          {shown.isTruncated && <Text dimColor>... {`以降は省略しています`}</Text>}
+        <Box flexDirection="row">
+          {splitSide(itemPath, 'L', item.left)}
+          <Text color={MUTED} backgroundColor={CANVAS_BG}>│</Text>
+          {splitSide(itemPath, 'R', item.right)}
         </Box>
       )
     }
@@ -692,9 +706,15 @@ export const register: Register = on => {
       await update($, comments, list => [...list, note])
     }
 
+    // 選んだファイルの先頭まで窓を動かす
     const selectFile = async (value: string) => {
-      await update($, selected, () => value)
+      await moveTo($, value, 0)
       await update($, target, () => null)
+    }
+
+    const stepFile = (by: number) => async () => {
+      const next = files[Math.max(0, Math.min(files.length - 1, fileIndex + by))]
+      if (next !== undefined) await selectFile(next.path)
     }
 
     const toggleDir = (dir: string) =>
@@ -703,12 +723,15 @@ export const register: Register = on => {
     const sidebar = () => {
       // 枠線の左右2セルを除いた幅
       const inner = sideWidth - 2
+      // 差分の窓と同じ高さに収める。入りきらないときは、いま見ているファイルの前後を出す
+      const rows = Math.max(1, headRows + windowRows - 3)
+      const start = sliceStart(tree.length, rows, tree.findIndex(t => t.row.kind === 'file' && t.row.path === path))
       return (
         <Box flexDirection="column" width={sideWidth} borderStyle="round" borderDimColor>
           <Text bold>
             {fillWidth(sidebarTitle, inner)}
           </Text>
-          {tree.map(({ row, label, suffix, added, removed, mark, gen }) => {
+          {tree.slice(start, start + rows).map(({ row, label, suffix, added, removed, mark, gen }) => {
             if (row.kind === 'dir') {
               return (
                 <Button
@@ -755,28 +778,30 @@ export const register: Register = on => {
       )
     }
 
-    const diffColumn = (shown: DiffReviewFile) => (
+    const diffColumn = () => (
       <Box flexDirection="column" width={diffWidth}>
-        <Text bold wrap="truncate-end">
-          {shown.path}
-        </Text>
-        {aimed !== null && !aimed.isEditing && aimed.path === shown.path ? (
+        <Box flexDirection="row" gap={1}>
+          <Button key="prev-file" {...keyed('k', '前')} onPress={stepFile(-1)} />
+          <Button key="next-file" {...keyed('j', '次')} onPress={stepFile(1)} />
+          <Text bold wrap="truncate-end">
+            {path} ({fileIndex + 1}/{files.length})
+          </Text>
+        </Box>
+        {aimed !== null && !aimed.isEditing ? (
           <Box flexDirection="row" gap={1}>
-            <Text color="cyan">
-              {aimed.side}
+            <Text color="cyan" wrap="truncate-end">
+              {aimed.path}:{aimed.side}
               {aimed.start} を起点に選択中。同じ行をもう一度押すと1行、同じ側の別の行を押すと範囲でコメントできます
             </Text>
             <Button key="anchor-cancel" label="選択解除" plain dimColor onPress={() => update($, target, () => null)} />
           </Box>
         ) : (
-          <Text dimColor>行番号を2回押すとコメントできます (同じ行を2回で1行、別の行で範囲)</Text>
+          <Text dimColor wrap="truncate-end">スクロールで次のファイルへ続きます。行番号を2回押すとコメントできます (同じ行を2回で1行、別の行で範囲)</Text>
         )}
         {shape === 'split' && (
           <Box flexDirection="row">
             <Box width={half}>
-              <Text bold wrap="truncate-end">
-                {shown.oldPath === shown.path ? '変更前' : `変更前 (${shown.oldPath})`}
-              </Text>
+              <Text bold>変更前</Text>
             </Box>
             <Text dimColor>│</Text>
             <Box width={half}>
@@ -784,8 +809,7 @@ export const register: Register = on => {
             </Box>
           </Box>
         )}
-        {shape === 'unified' && shown.oldPath !== shown.path && <Text dimColor>{`${shown.oldPath} から名前変更`}</Text>}
-        {fileView(shown)}
+        {shown.map(draw)}
       </Box>
     )
 
@@ -821,7 +845,7 @@ export const register: Register = on => {
           {generatedCount > 0 && (
             <Button
               key="generated"
-              {...keyed('g', isGeneratedShown ? `生成ファイルを隠す (${generatedCount})` : `生成ファイルを表示 (${generatedCount})`)}
+              {...keyed('g', generatedLabel)}
               variant={isGeneratedShown ? 'primary' : undefined}
               onPress={() => toggleGenerated($)}
             />
@@ -862,7 +886,7 @@ export const register: Register = on => {
         {files.length > 0 && hasSidebar && (
           <Box flexDirection="row" gap={1}>
             {sidebar()}
-            {file !== null && diffColumn(file)}
+            {diffColumn()}
           </Box>
         )}
         {files.length > 0 && !hasSidebar && (
@@ -880,7 +904,7 @@ export const register: Register = on => {
               )}
               onSelect={selectFile}
             />
-            {file !== null && diffColumn(file)}
+            {diffColumn()}
           </Box>
         )}
         <Box marginTop={1} flexDirection="column">
