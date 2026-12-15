@@ -376,10 +376,19 @@ export const nextTarget = (
   return { path, side, start: Math.min(current.start, line), end: Math.max(current.start, line), isEditing: true }
 }
 
-// PR の URL から /files や #discussion_r のような後ろの部分を落とす。PR の URL でなければ null
+// 1つ目のグループが、/files や #discussion_r のような後ろの部分を落とした PR の URL
 const PULL_REQUEST_URL = /^(https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+)(?:[/?#]\S*)?$/
 
-export const parsePullRequestUrl = (text: string): string | null => PULL_REQUEST_URL.exec(text.trim())?.[1] ?? null
+// <owner>/<repo>#<番号> の形。ホストが書かれていないので github.com の PR とみなす
+const PULL_REQUEST_SHORTHAND = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
+
+// PR の URL か <owner>/<repo>#<番号> を、PR の URL にそろえる。どちらでもなければ null
+export const parsePullRequest = (text: string): string | null => {
+  const trimmed = text.trim()
+  const shorthand = PULL_REQUEST_SHORTHAND.exec(trimmed)
+  if (shorthand !== null) return `https://github.com/${shorthand[1]}/pull/${shorthand[2]}`
+  return PULL_REQUEST_URL.exec(trimmed)?.[1] ?? null
+}
 
 export const formatComments = (comments: readonly DiffReviewComment[], baseLabel: string): string => {
   const lines = comments.map(c => {

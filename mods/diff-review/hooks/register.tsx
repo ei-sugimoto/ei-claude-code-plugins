@@ -27,7 +27,7 @@ import {
   lineLabel,
   nextTarget,
   parseBranches,
-  parsePullRequestUrl,
+  parsePullRequest,
   parseCheckAttr,
   parseCommentInput,
   parseUnifiedDiff,
@@ -82,7 +82,7 @@ let drawn: { layout: Layout; windowRows: number } | null = null
 // ファイルごとの行数。スクロールのたびに全ファイルを数え直さないよう、数えた条件 (sig) が同じ間は使い回す
 const rowCounts = new Map<string, { sig: string; count: number }>()
 const comments = atom({ plugin: 'diff-review', key: 'comments' } as const, [])
-// pr モードで見る PR の URL。/diff-review pr <url> で入れる
+// pr モードで見る PR の URL。/diff-review pr <url か owner/repo#番号> で入れる
 const pullRequestUrl = atom({ plugin: 'diff-review', key: 'pullRequestUrl' } as const, null)
 // GitHub の「+」と同じく、行番号をクリックした行にコメント欄を開く
 const target = atom({ plugin: 'diff-review', key: 'target' } as const, null)
@@ -233,7 +233,7 @@ const pullRequestLabel = async ($: EngineInterface, url: string): Promise<string
 
 // PR の差分は gh から取る。手元の作業ツリーは PR の中身と同じとは限らないので、差分のない行の展開はしない
 const takePullRequestSnapshot = async ($: EngineInterface, url: string | null): Promise<DiffReviewSnapshot> => {
-  if (url === null) return { baseLabel: 'PR', files: [], error: 'PR の URL がありません。/diff-review pr <url> で指定してください' }
+  if (url === null) return { baseLabel: 'PR', files: [], error: '見る PR が決まっていません。/diff-review pr <url か owner/repo#番号> で指定してください' }
   const diff = await gh($, ['pr', 'diff', url, '--color', 'never'])
   if (diff === null) return { baseLabel: url, files: [], error: 'gh を実行できませんでした' }
   if (diff.exitCode !== 0) return { baseLabel: url, files: [], error: firstLine(diff.stderr) || 'gh pr diff が失敗しました' }
@@ -346,7 +346,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'diff-review',
       description: 'git の差分をペインで開き、行コメントを Claude に渡す',
-      argumentHint: '[branch|uncommitted|pr <url>|base <branch>|split|unified|sidebar|generated|close]',
+      argumentHint: '[branch|uncommitted|pr <url or owner/repo#number>|base <branch>|split|unified|sidebar|generated|close]',
     })
     const saved = await $.store.get(VIEW_STORE_KEY)
     if (saved === 'split' || saved === 'unified') await update($, view, () => saved)
@@ -367,10 +367,10 @@ export const register: Register = on => {
       await update($, mode, () => arg)
       await update($, expanded, () => ({}))
     }
-    // "pr <url>" か URL だけで、その PR の差分を見る。"pr" だけなら前に見た PR に戻る
+    // "pr <url>" か "pr <owner>/<repo>#<番号>" で、その PR の差分を見る ("pr" は省ける)。"pr" だけなら前に見た PR に戻る
     const prArg = /^pr(?:\s+(\S+))?$/.exec(arg)
-    const url = parsePullRequestUrl(prArg?.[1] ?? arg) ?? (prArg !== null && prArg[1] === undefined ? await read($, pullRequestUrl) : null)
-    if (prArg !== null && url === null) return { text: 'diff-review: PR の URL を読めませんでした。https://github.com/<owner>/<repo>/pull/<番号> の形で指定してください' }
+    const url = parsePullRequest(prArg?.[1] ?? arg) ?? (prArg !== null && prArg[1] === undefined ? await read($, pullRequestUrl) : null)
+    if (prArg !== null && url === null) return { text: 'diff-review: PR の指定を読めませんでした。https://github.com/<owner>/<repo>/pull/<番号> か <owner>/<repo>#<番号> の形で指定してください' }
     if (url !== null) {
       await update($, pullRequestUrl, () => url)
       await update($, mode, () => 'pr')

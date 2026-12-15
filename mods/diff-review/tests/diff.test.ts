@@ -9,7 +9,7 @@ import {
   hunkSpan,
   fillWidth,
   fitWidth,
-  parsePullRequestUrl,
+  parsePullRequest,
   formatComments,
   headerOf,
   isGeneratedHeader,
@@ -306,11 +306,21 @@ test('表示幅で折り返して各行を埋める', () => {
 })
 
 test('PR の URL から後ろの部分を落とす', () => {
-  expect(parsePullRequestUrl('https://github.com/o/r/pull/12')).toBe('https://github.com/o/r/pull/12')
-  expect(parsePullRequestUrl(' https://github.com/o/r/pull/12/files ')).toBe('https://github.com/o/r/pull/12')
-  expect(parsePullRequestUrl('https://github.com/o/r/pull/12#discussion_r1')).toBe('https://github.com/o/r/pull/12')
-  expect(parsePullRequestUrl('https://ghe.example.com/o/r.x/pull/3?diff=split')).toBe('https://ghe.example.com/o/r.x/pull/3')
-  expect(parsePullRequestUrl('https://github.com/o/r/issues/12')).toBeNull()
-  expect(parsePullRequestUrl('https://github.com/o/r/pull/12 --repo x')).toBeNull()
-  expect(parsePullRequestUrl('branch')).toBeNull()
+  expect(parsePullRequest('https://github.com/o/r/pull/12')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequest(' https://github.com/o/r/pull/12/files ')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequest('https://github.com/o/r/pull/12#discussion_r1')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequest('https://ghe.example.com/o/r.x/pull/3?diff=split')).toBe('https://ghe.example.com/o/r.x/pull/3')
+  expect(parsePullRequest('https://github.com/o/r/issues/12')).toBeNull()
+  expect(parsePullRequest('https://github.com/o/r/pull/12 --repo x')).toBeNull()
+  expect(parsePullRequest('branch')).toBeNull()
+})
+
+test('owner/repo#番号 を PR の URL に直す', () => {
+  expect(parsePullRequest('o/r#12')).toBe('https://github.com/o/r/pull/12')
+  expect(parsePullRequest(' my-org/r.x_y#3 ')).toBe('https://github.com/my-org/r.x_y/pull/3')
+  expect(parsePullRequest('o/r')).toBeNull()
+  expect(parsePullRequest('r#12')).toBeNull()
+  expect(parsePullRequest('#12')).toBeNull()
+  expect(parsePullRequest('o/r#abc')).toBeNull()
+  expect(parsePullRequest('o/r#12 --repo x')).toBeNull()
 })

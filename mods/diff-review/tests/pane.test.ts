@@ -474,7 +474,7 @@ test('PR の URL を渡すと gh から取った差分を出す', async ($, on) 
     })
 
   // PR の URL でないものは開かずに断る
-  expect((await run('pr https://github.com/o/r/issues/12'))?.text).toMatch(/URL を読めませんでした/)
+  expect((await run('pr https://github.com/o/r/issues/12'))?.text).toMatch(/PR の指定を読めませんでした/)
   expect(calls).toEqual([])
 
   await run('pr https://github.com/o/r/pull/12/files')
@@ -492,6 +492,13 @@ test('PR の URL を渡すと gh から取った差分を出す', async ($, on) 
   await ui.press({ key: 'mode-pr' })
   expect(await ui.find({ type: 'Text', text: /PR #12/ })).toBeDefined()
   await ui.unmount()
+
+  // owner/repo#番号 でも、pr を省いても、同じ PR を gh に渡す
+  for (const args of ['pr o/r#12', 'o/r#12']) {
+    calls.length = 0
+    await run(args)
+    expect(calls).toContain('gh pr diff https://github.com/o/r/pull/12 --color never')
+  }
 })
 
 test('拡張子に合わせて本文の字句に色を付ける', async ($, on) => {
