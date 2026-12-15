@@ -61,7 +61,10 @@ Git worktreeを使った並行開発を支援します。
 - 表示は split (左右) と unified (1列) を切り替え。選んだ表示は次のセッションにも残る
 - 長い行は GitHub と同じく、いつもペイン幅で折り返す。切り詰めないので、行の続きが隠れることはない
 - 比較の基準は `branch` (origin の既定ブランチとの merge-base) と `uncommitted` (HEAD)。untracked ファイルも含む
-- `/diff-review pr <PR の URL>` か `/diff-review pr <owner>/<repo>#<番号>` (どちらも `pr` は省略可) で、その PR の差分を `gh pr diff` から取って表示する。`<owner>/<repo>#<番号>` は github.com の PR とみなすので、GitHub Enterprise Server の PR は URL で指定する。手元のリポジトリとは別のリポジトリの PR も見られる。`gh` が入っていて、その PR を読める認証が済んでいることが前提。一度見た PR には「PR」ボタンか `/diff-review pr` で戻れる。PR の差分ではターンごとの取り直しと、差分のない行の展開はしない (取り直しは `r`)
+- `/diff-review pr <PR の URL>` か `/diff-review pr <owner>/<repo>#<番号>` (どちらも `pr` は省略可) で、その PR の差分を表示する。PR のブランチを checkout している worktree が手元にあれば、その作業ツリーを PR のマージ先ブランチとの merge-base と比べる。push していないコミット、未コミットの変更、untracked ファイルも差分に入る。worktree がなければ `gh pr diff` で GitHub から取る。`<owner>/<repo>#<番号>` は github.com の PR とみなすので、GitHub Enterprise Server の PR は URL で指定する。手元のリポジトリとは別のリポジトリの PR も見られる。`gh` が入っていて、その PR を読める認証が済んでいることが前提。一度見た PR には「PR」ボタンか `/diff-review pr` で戻れる。GitHub から取った差分では、ターンごとの取り直しと、差分のない行の展開はしない (取り直しは `r`)
+- PR の worktree を探すときは、セッションのディレクトリとその上の各階層で `<host>/<owner>/<repo>` (例: `~/works/github.com/<owner>/<repo>`) にある clone を見つけ、その `git worktree list` から PR と同じ名前のブランチを選ぶ。clone 本体でそのブランチを checkout していれば、本体も対象になる。fork からの PR では探さない。見つかったときは `o` で GitHub の差分と切り替えられる。GitHub の PR に手元にないコミットがあれば、赤字で知らせる
+- `/diff-review dir <path>` で、セッションの外にあるリポジトリや worktree の差分を branch / uncommitted で見る。PR を作る前の worktree に使う。`~` も使える。`dir` だけでセッションのディレクトリに戻す
+- git リポジトリでない場所で起動したセッションでは、PR の worktree が見つかっていれば、`b` と `u` もその worktree の差分を出す
 - branch モードでは「比較元」のプルダウンで比べる相手のブランチ (ローカル、`origin/feature-x` などのリモート) を選べる。未指定なら origin の既定ブランチ。どれを選んでもそのブランチとの merge-base と比べる。プルダウンに出るのはコミットの新しい順に 64 件までなので、出てこないブランチは `/diff-review base <branch>` で指定する
 - hunk の間やファイルの先頭・末尾の差分のない行は、hunk ヘッダ行のボタンで開く。「上へ20行」「下へ20行」で20行ずつ、「すべて」で残りを一度に開き、開いた行にもコメントできる
 - 行番号を2回押すとコメント欄が開く。同じ行を2回で1行、起点のあと同じ側の別の行を押すと範囲。1回目は起点のハイライトだけ
@@ -84,10 +87,11 @@ Git worktreeを使った並行開発を支援します。
 | 全画面に戻す (会話の横に戻っているときだけ) | `m` |
 | 閉じる | `q` |
 | 自動生成ファイルの表示 / 非表示 | `g` |
+| PR の差分を手元 / GitHub で切り替え (手元に worktree があるときだけ) | `o` |
 | 更新 | `r` |
 | Claude に渡す | `s` |
 | 行指定でコメント | 下の入力欄に `R12 本文`、`L3-5 本文` (L=変更前、R=変更後)。いちばん上に見えているファイルの行に付く |
-| 引数 | `/diff-review branch`、`uncommitted`、`pr <url>`、`pr <owner>/<repo>#<番号>`、`base <branch>` (`base` だけで既定に戻す)、`split`、`unified`、`sidebar`、`generated`、`close` |
+| 引数 | `/diff-review branch`、`uncommitted`、`pr <url>`、`pr <owner>/<repo>#<番号>`、`dir <path>` (`dir` だけでセッションのディレクトリに戻す)、`base <branch>` (`base` だけで既定に戻す)、`split`、`unified`、`sidebar`、`generated`、`close` |
 
 ```bash
 /plugin install diff-review@ei-plugins

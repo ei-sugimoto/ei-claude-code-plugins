@@ -390,6 +390,26 @@ export const parsePullRequest = (text: string): string | null => {
   return PULL_REQUEST_URL.exec(trimmed)?.[1] ?? null
 }
 
+// PR の URL から <host>/<owner>/<repo> を取り出す。ghq などで clone したときのディレクトリの並びと同じ
+export const repositoryPath = (url: string): string => url.replace(/^https:\/\//, '').replace(/\/pull\/\d+$/, '')
+
+// セッションのディレクトリとその上の階層のそれぞれで、<階層>/<host>/<owner>/<repo> をリポジトリの候補にする
+export const repositoryCandidates = (cwd: string, repository: string): string[] => {
+  const parts = cwd.split('/').filter(p => p !== '')
+  return Array.from({ length: parts.length + 1 }, (_, i) => `/${[...parts.slice(0, parts.length - i), repository].join('/')}`)
+}
+
+// git worktree list --porcelain -z から、ブランチを checkout している作業ツリーのパスを探す。消えたディレクトリ (prunable) は除く
+export const findWorktree = (listed: string, branch: string): string | null => {
+  for (const block of listed.split('\u{0}\u{0}')) {
+    const fields = block.split('\u{0}')
+    if (!fields.includes(`branch refs/heads/${branch}`) || fields.some(f => /^prunable(?: |$)/.test(f))) continue
+    const path = fields.find(f => f.startsWith('worktree '))
+    if (path !== undefined) return path.slice('worktree '.length)
+  }
+  return null
+}
+
 export const formatComments = (comments: readonly DiffReviewComment[], baseLabel: string): string => {
   const lines = comments.map(c => {
     const where = `${c.path}:${lineLabel(c.start, c.end)}${c.side === 'L' ? ' (変更前)' : ''}`

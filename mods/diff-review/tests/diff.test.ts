@@ -10,6 +10,9 @@ import {
   fillWidth,
   fitWidth,
   parsePullRequest,
+  findWorktree,
+  repositoryCandidates,
+  repositoryPath,
   formatComments,
   headerOf,
   isGeneratedHeader,
@@ -323,4 +326,27 @@ test('owner/repo#番号 を PR の URL に直す', () => {
   expect(parsePullRequest('#12')).toBeNull()
   expect(parsePullRequest('o/r#abc')).toBeNull()
   expect(parsePullRequest('o/r#12 --repo x')).toBeNull()
+})
+
+test('PR の URL から手元の clone の候補を並べる', () => {
+  expect(repositoryPath('https://github.com/o/r/pull/12')).toBe('github.com/o/r')
+  expect(repositoryCandidates('/home/me/works/base', 'github.com/o/r')).toEqual([
+    '/home/me/works/base/github.com/o/r',
+    '/home/me/works/github.com/o/r',
+    '/home/me/github.com/o/r',
+    '/home/github.com/o/r',
+    '/github.com/o/r',
+  ])
+})
+
+test('worktree の一覧からブランチの作業ツリーを探す', () => {
+  const block = (...fields: string[]) => `${fields.join('\u{0}')}\u{0}\u{0}`
+  const listed =
+    block('worktree /w/r', 'HEAD 1', 'branch refs/heads/main') +
+    block('worktree /w/gone', 'HEAD 2', 'branch refs/heads/fix-b', 'prunable gitdir file points to non-existent location') +
+    block('worktree /w/fix b', 'HEAD 2', 'branch refs/heads/fix-b') +
+    block('worktree /w/detached', 'HEAD 3', 'detached')
+  expect(findWorktree(listed, 'fix-b')).toBe('/w/fix b')
+  expect(findWorktree(listed, 'fix')).toBeNull()
+  expect(findWorktree('', 'main')).toBeNull()
 })

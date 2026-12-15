@@ -6,6 +6,7 @@ import type {
   DiffReviewComment,
   DiffReviewFile,
   DiffReviewMode,
+  DiffReviewPullRequestSource,
   DiffReviewSide,
   DiffReviewSnapshot,
   DiffReviewTarget,
@@ -16,6 +17,7 @@ import {
   displayWidth,
   expansionKey,
   fillWidth,
+  findWorktree,
   fitWidth,
   formatComments,
   headerOf,
@@ -31,6 +33,8 @@ import {
   parseCheckAttr,
   parseCommentInput,
   parseUnifiedDiff,
+  repositoryCandidates,
+  repositoryPath,
   sanitize,
   sidebarWidth,
   splitLines,
@@ -84,6 +88,11 @@ const rowCounts = new Map<string, { sig: string; count: number }>()
 const comments = atom({ plugin: 'diff-review', key: 'comments' } as const, [])
 // pr モードで見る PR の URL。/diff-review pr <url か owner/repo#番号> で入れる
 const pullRequestUrl = atom({ plugin: 'diff-review', key: 'pullRequestUrl' } as const, null)
+// 手元に PR のブランチの worktree があれば、push 前の変更も見えるようそちらを優先する
+const pullRequestSource = atom({ plugin: 'diff-review', key: 'pullRequestSource' } as const, 'local')
+const pullRequestWorktree = atom({ plugin: 'diff-review', key: 'pullRequestWorktree' } as const, null)
+// /diff-review dir <path> で指定した、git を実行するディレクトリ
+const directory = atom({ plugin: 'diff-review', key: 'directory' } as const, null)
 // GitHub の「+」と同じく、行番号をクリックした行にコメント欄を開く
 const target = atom({ plugin: 'diff-review', key: 'target' } as const, null)
 
@@ -116,22 +125,24 @@ const WANTED_COLUMNS = 140
 
 type Base = { ref: string; label: string }
 
-const git = ($: EngineInterface, args: string[]) => $.process.run(['git', ...args])
+// cwd が null ならセッションのディレクトリで実行する
+const git = ($: EngineInterface, cwd: string | null, args: string[]) =>
+  $.process.run(['git', ...args], cwd === null ? undefined : { cwd })
 
 const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
 
 // branch モードは選んだブランチ (未指定なら origin の既定ブランチ) との merge-base、見つからなければ HEAD と比べる
 //   GitHub の PR と同じく、比較元が先に進んでいてもこのブランチで入れた変更だけが出る
-const resolveBase = async ($: EngineInterface, current: DiffReviewMode, chosen: string | null): Promise<Base> => {
+const resolveBase = async ($: EngineInterface, root: string, current: DiffReviewMode, chosen: string | null): Promise<Base> => {
   if (current === 'uncommitted') return { ref: 'HEAD', label: 'HEAD (未コミット)' }
 
-  const head = await git($, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
+  const head = await git($, root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
   const candidates =
     chosen !== null ? [chosen] : [firstLine(head.stdout), 'origin/main', 'origin/master', 'main', 'master'].filter(c => c !== '')
   for (const candidate of candidates) {
-    const verified = await git($, ['rev-parse', '--verify', '--quiet', candidate])
+    const verified = await git($, root, ['rev-parse', '--verify', '--quiet', candidate])
     if (verified.exitCode !== 0) continue
-    const mergeBase = await git($, ['merge-base', 'HEAD', candidate])
+    const mergeBase = await git($, root, ['merge-base', 'HEAD', candidate])
     if (mergeBase.exitCode !== 0) continue
     const sha = firstLine(mergeBase.stdout)
     return { ref: sha, label: `${candidate} (merge-base ${sha.slice(0, 7)})` }
@@ -139,13 +150,13 @@ const resolveBase = async ($: EngineInterface, current: DiffReviewMode, chosen: 
   return { ref: 'HEAD', label: chosen !== null ? `HEAD (${chosen} が見つからない)` : 'HEAD (既定ブランチが見つからない)' }
 }
 
-const loadBranches = async ($: EngineInterface): Promise<string[]> => {
-  const listed = await git($, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
+const loadBranches = async ($: EngineInterface, root: string): Promise<string[]> => {
+  const listed = await git($, root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
   return listed.exitCode === 0 ? parseBranches(listed.stdout).slice(0, MAX_BRANCHES) : []
 }
 
 const loadUntracked = async ($: EngineInterface, root: string): Promise<DiffReviewFile[]> => {
-  const listed = await git($, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z'])
+  const listed = await git($, root, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z'])
   if (listed.exitCode !== 0) return []
   const paths = listed.stdout.split('\u0000').filter(p => p !== '').slice(0, MAX_UNTRACKED)
   const files: DiffReviewFile[] = []
@@ -217,23 +228,60 @@ const gh = async ($: EngineInterface, args: string[]) => {
   }
 }
 
+type PullRequest = { label: string; base: string; head: string; headSha: string; isFork: boolean }
+
 // コメントを渡すとき Claude がどの PR か分かるよう、ラベルに URL も入れる
-const pullRequestLabel = async ($: EngineInterface, url: string): Promise<string> => {
-  const viewed = await gh($, ['pr', 'view', url, '--json', 'number,title,baseRefName,headRefName'])
-  if (viewed === null || viewed.exitCode !== 0) return url
+const loadPullRequest = async ($: EngineInterface, url: string): Promise<PullRequest | null> => {
+  const viewed = await gh($, ['pr', 'view', url, '--json', 'number,title,baseRefName,headRefName,headRefOid,isCrossRepository'])
+  if (viewed === null || viewed.exitCode !== 0) return null
   try {
     const info: unknown = JSON.parse(viewed.stdout)
-    if (typeof info !== 'object' || info === null) return url
-    const { number, title, baseRefName, headRefName } = info as Record<string, unknown>
-    return `PR #${String(number)} ${sanitize(String(title))} (${String(baseRefName)} <- ${String(headRefName)}) ${url}`
+    if (typeof info !== 'object' || info === null) return null
+    const { number, title, baseRefName, headRefName, headRefOid, isCrossRepository } = info as Record<string, unknown>
+    const base = String(baseRefName)
+    const head = String(headRefName)
+    return {
+      label: `PR #${String(number)} ${sanitize(String(title))} (${base} <- ${head}) ${url}`,
+      base,
+      head,
+      headSha: String(headRefOid),
+      isFork: isCrossRepository === true,
+    }
   } catch {
-    return url
+    return null
   }
 }
 
-// PR の差分は gh から取る。手元の作業ツリーは PR の中身と同じとは限らないので、差分のない行の展開はしない
-const takePullRequestSnapshot = async ($: EngineInterface, url: string | null): Promise<DiffReviewSnapshot> => {
-  if (url === null) return { baseLabel: 'PR', files: [], error: '見る PR が決まっていません。/diff-review pr <url か owner/repo#番号> で指定してください' }
+// PR のブランチを checkout している worktree を、セッションのディレクトリから上の階層にある clone の中で探す
+const findPullRequestWorktree = async ($: EngineInterface, url: string, info: PullRequest): Promise<string | null> => {
+  // fork の PR は、同じ名前の別のブランチを手元で見つけてしまうことがある
+  if (info.isFork) return null
+  for (const candidate of repositoryCandidates(await $.session.cwd(), repositoryPath(url))) {
+    try {
+      if ((await $.fs.stat(candidate)).kind !== 'dir') continue
+      const listed = await git($, candidate, ['worktree', 'list', '--porcelain', '-z'])
+      const found = listed.exitCode === 0 ? findWorktree(listed.stdout, info.head) : null
+      if (found !== null) return found
+    } catch {
+      // ない階層は飛ばす
+    }
+  }
+  return null
+}
+
+const TRUNCATED = '差分が大きすぎるため途中までしか表示していません'
+
+// base と作業ツリーを比べる。未コミットの変更と untracked ファイルも入る
+const takeWorktreeSnapshot = async ($: EngineInterface, root: string, base: Base): Promise<DiffReviewSnapshot> => {
+  const diff = await git($, root, ['diff', '--no-color', '--no-ext-diff', '--find-renames', '-U3', base.ref])
+  if (diff.exitCode !== 0) return { baseLabel: base.label, root, files: [], error: firstLine(diff.stderr) || 'git diff が失敗しました' }
+  const parsed = await loadSources($, root, parseUnifiedDiff(diff.stdout))
+  const files = await markGenerated($, root, [...parsed, ...(await loadUntracked($, root))])
+  return { baseLabel: base.label, root, files, error: diff.isStdoutTruncated ? TRUNCATED : null }
+}
+
+// GitHub にある差分は gh から取る。手元の作業ツリーは PR の中身と同じとは限らないので、差分のない行の展開はしない
+const takeGitHubSnapshot = async ($: EngineInterface, url: string, label: string): Promise<DiffReviewSnapshot> => {
   const diff = await gh($, ['pr', 'diff', url, '--color', 'never'])
   if (diff === null) return { baseLabel: url, files: [], error: 'gh を実行できませんでした' }
   if (diff.exitCode !== 0) return { baseLabel: url, files: [], error: firstLine(diff.stderr) || 'gh pr diff が失敗しました' }
@@ -241,10 +289,32 @@ const takePullRequestSnapshot = async ($: EngineInterface, url: string | null): 
     ...f,
     isGenerated: isGeneratedPath(f.path) || isGeneratedHeader(f.path, headerOf(f) ?? []),
   }))
-  return {
-    baseLabel: await pullRequestLabel($, url),
-    files,
-    error: diff.isStdoutTruncated ? '差分が大きすぎるため途中までしか表示していません' : null,
+  return { baseLabel: label, files, error: diff.isStdoutTruncated ? TRUNCATED : null }
+}
+
+const takePullRequestSnapshot = async ($: EngineInterface, url: string | null): Promise<DiffReviewSnapshot> => {
+  if (url === null) return { baseLabel: 'PR', files: [], error: '見る PR が決まっていません。/diff-review pr <url か owner/repo#番号> で指定してください' }
+  const info = await loadPullRequest($, url)
+  const root = info === null ? null : await findPullRequestWorktree($, url, info)
+  await update($, pullRequestWorktree, () => root)
+  if (info === null || root === null || (await read($, pullRequestSource)) === 'github') {
+    return takeGitHubSnapshot($, url, info?.label ?? url)
+  }
+  const base = await resolveBase($, root, 'branch', `origin/${info.base}`)
+  const taken = await takeWorktreeSnapshot($, root, { ref: base.ref, label: `${info.label} / 手元の worktree: ${root} / ${base.label}` })
+  // 別の場所から push されたコミットが手元にないと、PR より古い差分になる
+  const contained = await git($, root, ['merge-base', '--is-ancestor', info.headSha, 'HEAD'])
+  const behind = contained.exitCode === 0 ? null : 'GitHub の PR に、手元の worktree にないコミットがあります'
+  return { ...taken, error: [taken.error, behind].filter(message => message !== null).join('。') || null }
+}
+
+const findRoot = async ($: EngineInterface, cwd: string | null): Promise<string | null> => {
+  try {
+    const top = await git($, cwd, ['rev-parse', '--show-toplevel'])
+    return top.exitCode === 0 ? firstLine(top.stdout) : null
+  } catch {
+    // ないディレクトリでは git を起動できない
+    return null
   }
 }
 
@@ -255,27 +325,23 @@ const takeSnapshot = async (
   url: string | null,
 ): Promise<DiffReviewSnapshot> => {
   if (current === 'pr') return takePullRequestSnapshot($, url)
-  const top = await git($, ['rev-parse', '--show-toplevel'])
-  if (top.exitCode !== 0) return { baseLabel: '-', files: [], error: 'git リポジトリの中ではありません' }
-  const root = firstLine(top.stdout)
-
-  const base = await resolveBase($, current, chosen)
-  const branches = current === 'branch' ? await loadBranches($) : []
-  const diff = await $.process.run(
-    ['git', 'diff', '--no-color', '--no-ext-diff', '--find-renames', '-U3', base.ref],
-    { cwd: root },
-  )
-  if (diff.exitCode !== 0) {
-    return { baseLabel: base.label, branches, files: [], error: firstLine(diff.stderr) || 'git diff が失敗しました' }
+  const dir = await read($, directory)
+  const own = await findRoot($, dir)
+  // git リポジトリでない場所で PR を見ていたら、branch と uncommitted もその PR の worktree で見せる
+  const worktree = own === null && dir === null ? await read($, pullRequestWorktree) : null
+  const root = own ?? (worktree === null ? null : await findRoot($, worktree))
+  if (root === null) {
+    return {
+      baseLabel: '-',
+      files: [],
+      error: `${dir ?? 'ここ'} は git リポジトリの中ではありません。/diff-review <owner>/<repo>#<番号> か /diff-review dir <worktree のパス> で見る場所を指定してください`,
+    }
   }
-  const parsed = await loadSources($, root, parseUnifiedDiff(diff.stdout))
-  const files = await markGenerated($, root, [...parsed, ...(await loadUntracked($, root))])
-  return {
-    baseLabel: base.label,
-    branches,
-    files,
-    error: diff.isStdoutTruncated ? '差分が大きすぎるため途中までしか表示していません' : null,
-  }
+  const base = await resolveBase($, root, current, chosen)
+  const branches = current === 'branch' ? await loadBranches($, root) : []
+  // セッションの外を見ているときは、コメントを受け取る Claude にも場所が分かるようにする
+  const label = dir !== null || worktree !== null ? `${base.label} / ${root}` : base.label
+  return { ...(await takeWorktreeSnapshot($, root, { ref: base.ref, label })), branches }
 }
 
 let isRefreshing = false
@@ -318,6 +384,18 @@ const setBaseBranch = async ($: EngineInterface, value: string | null) => {
   await update($, expanded, () => ({}))
 }
 
+// 見るディレクトリを変える。比較元のブランチは前のリポジトリのものなので既定に戻す
+const setDirectory = async ($: EngineInterface, value: string | null) => {
+  await update($, directory, () => value)
+  await setBaseBranch($, null)
+}
+
+const setPullRequestSource = async ($: EngineInterface, value: DiffReviewPullRequestSource) => {
+  await update($, pullRequestSource, () => value)
+  await update($, expanded, () => ({}))
+  await refresh($)
+}
+
 const isPaneOpen = async ($: EngineInterface): Promise<boolean> =>
   (await $.ui.panes()).some(pane => pane.id === PANE)
 
@@ -346,7 +424,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'diff-review',
       description: 'git の差分をペインで開き、行コメントを Claude に渡す',
-      argumentHint: '[branch|uncommitted|pr <url or owner/repo#number>|base <branch>|split|unified|sidebar|generated|close]',
+      argumentHint: '[branch|uncommitted|pr <url or owner/repo#number>|dir <path>|base <branch>|split|unified|sidebar|generated|close]',
     })
     const saved = await $.store.get(VIEW_STORE_KEY)
     if (saved === 'split' || saved === 'unified') await update($, view, () => saved)
@@ -373,8 +451,18 @@ export const register: Register = on => {
     if (prArg !== null && url === null) return { text: 'diff-review: PR の指定を読めませんでした。https://github.com/<owner>/<repo>/pull/<番号> か <owner>/<repo>#<番号> の形で指定してください' }
     if (url !== null) {
       await update($, pullRequestUrl, () => url)
+      await update($, pullRequestSource, () => 'local')
       await update($, mode, () => 'pr')
       await update($, expanded, () => ({}))
+    }
+    // "dir <path>" で、セッションの外にある worktree などを見る。"dir" だけならセッションのディレクトリに戻す
+    const dirArg = /^dir(?:\s+(.+))?$/.exec(arg)
+    if (dirArg !== null) {
+      const typed = dirArg[1] ?? null
+      const path = typed !== null && /^~(?:\/|$)/.test(typed) ? `${(await $.env.get('HOME')) ?? '~'}${typed.slice(1)}` : typed
+      const root = path === null ? null : await findRoot($, path)
+      if (path !== null && root === null) return { text: `diff-review: ${path} は git リポジトリの中ではありません` }
+      await setDirectory($, root)
     }
     // "base origin/feature" で比較元を選ぶ。"base" だけなら既定ブランチに戻す
     const baseArg = /^base(?:\s+(\S+))?$/.exec(arg)
@@ -392,8 +480,9 @@ export const register: Register = on => {
   // 編集が入ったターンの終わりに、開いていれば差分を取り直す
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    // PR の差分は手元の編集では変わらないので、ターンごとに gh を呼ばない。取り直しは「更新」で行う
-    if ((await read($, mode)) !== 'pr' && (await isPaneOpen($))) await refresh($)
+    // GitHub から取った差分は手元の編集では変わらないので、ターンごとに取り直さない。取り直しは「更新」で行う
+    const isLocal = (await read($, mode)) !== 'pr' || (await read($, snapshot))?.root != null
+    if (isLocal && (await isPaneOpen($))) await refresh($)
     return result
   })
 
@@ -426,6 +515,9 @@ export const register: Register = on => {
     const opened = await read($, expanded)
     const chosenBase = await read($, baseBranch)
     const hasPullRequest = (await read($, pullRequestUrl)) !== null
+    const hasWorktree = current === 'pr' && (await read($, pullRequestWorktree)) !== null
+    const isFromGitHub = (await read($, pullRequestSource)) === 'github'
+    const sourceLabel = isFromGitHub ? '手元の差分を見る' : 'GitHub の差分を見る'
     const isGeneratedShown = await read($, showGenerated)
     const files = visibleFiles(snap?.files ?? [], isGeneratedShown)
     const generatedCount = (snap?.files ?? []).filter(f => f.isGenerated === true).length
@@ -459,6 +551,7 @@ export const register: Register = on => {
       'b: branch',
       'u: uncommitted',
       ...(hasPullRequest ? ['PR'] : []),
+      ...(hasWorktree ? [`o: ${sourceLabel}`] : []),
       'r: 更新',
       'p: split',
       'n: unified',
@@ -834,6 +927,9 @@ export const register: Register = on => {
             onPress={setMode('uncommitted')}
           />
           {hasPullRequest && <Button key="mode-pr" label="PR" variant={current === 'pr' ? 'primary' : undefined} onPress={setMode('pr')} />}
+          {hasWorktree && (
+            <Button key="pr-source" {...keyed('o', sourceLabel)} onPress={() => setPullRequestSource($, isFromGitHub ? 'local' : 'github')} />
+          )}
           <Button key="refresh" {...keyed('r', '更新')} onPress={() => refresh($)} />
           <Text dimColor>|</Text>
           <Button key="view-split" {...keyed('p', 'split')} variant={shape === 'split' ? 'primary' : undefined} onPress={() => setView($, 'split')} />

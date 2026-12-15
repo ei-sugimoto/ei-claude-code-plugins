@@ -454,6 +454,9 @@ test('会話の横に戻ったペインは m でウィンドウ全体に戻す',
 
 test('PR の URL を渡すと gh から取った差分を出す', async ($, on) => {
   mock.store(on)
+  // 手元に clone がないときの動きを見る
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('fs.stat', () => ({ deny: 'ENOENT' }))
   const calls: string[] = []
   on('process.run', (_, e) => {
     const args = e.argv.join(' ')
@@ -645,5 +648,93 @@ test('全ファイルを続けて並べ、見えている分だけ描いてス�
     await scroll(-40)
     expect(await has('ln-R-40:pkg/f18.go')).toBe(true)
   }
+  await ui.unmount()
+})
+
+// セッションは git リポジトリでない /w/base で、PR のブランチは /w/github.com/o/r の worktree にある
+const WORKTREE = '/w/github.com/o/r/.claude/worktrees/fix-b'
+const outside = (argv: readonly string[], cwd: string | undefined, pr: { isFork?: boolean; isBehind?: boolean } = {}) => {
+  const args = argv.join(' ')
+  if (args.startsWith('gh pr diff ')) return ok(DIFF.replace('+const b = 3', '+const b = "pushed"'))
+  if (args.startsWith('gh pr view ')) {
+    return ok(
+      JSON.stringify({ number: 12, title: 'fix b', baseRefName: 'main', headRefName: 'fix-b', headRefOid: 'feed', isCrossRepository: pr.isFork === true }),
+    )
+  }
+  if (args === 'git worktree list --porcelain -z' && cwd === '/w/github.com/o/r') {
+    return ok(`worktree ${WORKTREE}\u{0}HEAD feed\u{0}branch refs/heads/fix-b\u{0}\u{0}`)
+  }
+  if (cwd !== WORKTREE) return ng()
+  if (args === 'git rev-parse --show-toplevel') return ok(`${WORKTREE}\n`)
+  if (args === 'git merge-base --is-ancestor feed HEAD') return pr.isBehind === true ? ng() : ok('')
+  return fakeGit(argv)
+}
+
+const RUN = { command: 'diff-review', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as const
+
+test('PR のブランチの worktree が手元にあれば、push 前の差分を出す', async ($, on) => {
+  mock.store(on)
+  on('session.cwd', () => ({ value: '/w/base' }))
+  on('fs.stat', (_, e) => (e.path === '/w/github.com/o/r' ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } } : { deny: 'ENOENT' }))
+  const calls: string[] = []
+  on('process.run', (_, e) => {
+    calls.push(e.argv.join(' '))
+    return { value: outside(e.argv, e.init?.cwd) }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  await $.command.run({ ...RUN, args: 'o/r#12' })
+  expect(calls.some(c => c.startsWith('gh pr diff'))).toBe(false)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /PR #12 .*手元の worktree: \/w\/github\.com\/o\/r\/\.claude\/worktrees\/fix-b/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /const b = 3/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /手元の worktree にないコミット/ })).toBeUndefined()
+
+  // GitHub の差分と行き来できる
+  await ui.press({ key: 'pr-source' })
+  expect(await ui.find({ type: 'Text', text: /pushed/ })).toBeDefined()
+  await ui.press({ key: 'pr-source' })
+  expect(await ui.find({ type: 'Text', text: /const b = 3/ })).toBeDefined()
+
+  // セッションが git リポジトリの外でも、uncommitted は PR の worktree で見られる
+  await ui.press({ key: 'mode-uncommitted' })
+  expect(await ui.find({ type: 'Text', text: /HEAD \(未コミット\) \/ \/w\/github/ })).toBeDefined()
+  expect(await ui.find({ key: 'pr-source' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('手元の worktree が PR より遅れていれば知らせ、fork の PR は手元を探さない', async ($, on) => {
+  mock.store(on)
+  on('session.cwd', () => ({ value: '/w/base' }))
+  on('fs.stat', (_, e) => (e.path === '/w/github.com/o/r' ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } } : { deny: 'ENOENT' }))
+  let pr: { isFork?: boolean; isBehind?: boolean } = { isBehind: true }
+  on('process.run', (_, e) => ({ value: outside(e.argv, e.init?.cwd, pr) }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  await $.command.run({ ...RUN, args: 'o/r#12' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /手元の worktree にないコミット/ })).toBeDefined()
+  pr = { isFork: true }
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /pushed/ })).toBeDefined()
+  expect(await ui.find({ key: 'pr-source' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('dir で指定した worktree の差分を出す', async ($, on) => {
+  mock.store(on)
+  mock.env(on, { HOME: '/w' })
+  on('process.run', (_, e) => ({ value: outside(e.argv, e.init?.cwd) }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  expect((await $.command.run({ ...RUN, args: 'dir /nowhere' }))?.text).toMatch(/\/nowhere は git リポジトリの中ではありません/)
+  await $.command.run({ ...RUN, args: 'dir ~/github.com/o/r/.claude/worktrees/fix-b' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /merge-base abc1234\) \/ \/w\/github/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /const b = 3/ })).toBeDefined()
+
+  // dir だけで、セッションのディレクトリに戻る
+  await $.command.run({ ...RUN, args: 'dir' })
+  expect(await ui.find({ type: 'Text', text: /ここ は git リポジトリの中ではありません/ })).toBeDefined()
   await ui.unmount()
 })

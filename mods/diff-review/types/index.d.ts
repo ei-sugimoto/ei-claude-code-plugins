@@ -1,5 +1,8 @@
 export type DiffReviewMode = 'branch' | 'uncommitted' | 'pr'
 
+// pr モードで、手元の worktree と GitHub のどちらの差分を見るか
+export type DiffReviewPullRequestSource = 'local' | 'github'
+
 export type DiffReviewView = 'split' | 'unified'
 
 export type DiffReviewCell = {
@@ -39,6 +42,8 @@ export type DiffReviewSnapshot = {
   // 比較元に選べるブランチ (新しくコミットされた順)
   branches?: string[]
   files: DiffReviewFile[]
+  // 差分を取った作業ツリー。GitHub から取った差分では null
+  root?: string | null
   error: string | null
 }
 
@@ -75,6 +80,11 @@ declare module 'claude-code' {
       snapshot: DiffReviewSnapshot | null
       // pr モードで見る PR の URL (/files などの後ろは落としたもの)
       pullRequestUrl: string | null
+      pullRequestSource: DiffReviewPullRequestSource
+      // PR のブランチを checkout している手元の worktree。見つからなければ null
+      pullRequestWorktree: string | null
+      // git を実行するディレクトリ。null ならセッションのディレクトリ
+      directory: string | null
       // 窓のいちばん上にあるファイルと、その中で何行目から見せるか
       selected: string | null
       offset: number
