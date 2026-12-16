@@ -1,7 +1,7 @@
-import type { Register } from 'claude-code'
+import type { Register, RenderSurface } from 'claude-code'
 
 import { SCRIPT, stdinOf } from './clipboard'
-import { columnWidths, isOpenable, linkSuffix, parseBlocks, parseInline, plainText } from './markdown'
+import { columnWidths, isOpenable, linkSuffix, parseBlocks, parseInline, plainText, runsOf, widthOf, wrapRuns } from './markdown'
 import type { Block, Inline } from './markdown'
 import { copyCode, copyTable } from './slack'
 import type { Copied } from './slack'
@@ -14,6 +14,7 @@ const COLORS = {
   bullet: '#94e2d5',
   tableHeader: '#f9e2af',
   link: '#89b4fa',
+  linkHover: '#45475a',
   // 帯の色はテーマの色に合わせる
   userBackground: 'userMessageBackground',
 } as const
@@ -27,7 +28,15 @@ const MAX_LENGTH = 50000
 // work-report mod が会話側で畳む見出し。ここで描くと畳まれなくなるので、エンジン側へ渡す。
 const WORK_REPORT = /^## 作業レポート[ \t]*$/m
 
+// ボタンに結果を出しておく時間
+const COPIED_MS = 2000
+// URL の枠で、コピーのボタンに使う桁数。結果の表示が入る幅にする。
+const LINK_BUTTON = 14
+
 export const register: Register = on => {
+  // 押したボタンに出している結果。キーは requestId とブロックの番号
+  const results = new Map<string, { label: string }>()
+
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
     if (e.surface !== 'terminal' || e.props.origin.kind !== 'composer') return next(e)
     if (e.props.text.trim() === '' || e.props.text.length > MAX_LENGTH) return next(e)
@@ -122,32 +131,154 @@ export const register: Register = on => {
       )
     }
 
-    // 押せるのは全画面表示のときだけなので、それ以外では出さない
-    const withCopy = (body: JSX.Element, n: number, copied: Copied): JSX.Element => {
-      if (e.viewport?.isFullscreen !== true) return body
+    const copyButton = (key: string, write: (surface: RenderSurface) => Promise<string>): JSX.Element => {
+      const id = `${e.requestId}:${key}`
+      const label = results.get(id)?.label
 
       return (
+        <Button
+          key={key}
+          dimColor={label === undefined}
+          onPress={async press => {
+            const shown = { label: await write(press.surface) }
+            results.set(id, shown)
+            $.ui.invalidate('ui.render')
+            void $.clock.sleep(COPIED_MS).then(
+              () => {
+                // 続けて押されたときは、後の結果を残す
+                if (results.get(id) !== shown) return
+                results.delete(id)
+                $.ui.invalidate('ui.render')
+              },
+              // 待つ間に mod が読み直されると sleep は失敗するが、結果も一緒に消えるので何もしなくてよい
+              () => undefined,
+            )
+          }}
+        >
+          {label ?? 'コピー'}
+        </Button>
+      )
+    }
+
+    // ボタンを押せるのも、マウスを乗せたことが分かるのも全画面表示のときだけなので、それ以外では出さない
+    const isFullscreen = e.viewport?.isFullscreen === true
+
+    const withCopy = (body: JSX.Element, n: number, copied: Copied): JSX.Element =>
+      !isFullscreen ? (
+        body
+      ) : (
         <Box flexDirection="column">
           {body}
           <Box flexDirection="row">
-            <Button
-              key={`copy:${n}`}
-              dimColor
-              onPress={async press => {
-                const ran = await $.process
-                  .run(['osascript', '-l', 'JavaScript', '-e', SCRIPT], { stdin: stdinOf(copied), timeoutMs: 10000 })
-                  .catch(() => undefined)
-                // macOS 以外など、書式ごと書き込めないときは文字だけを入れる
-                const isCopied =
-                  ran?.exitCode === 0 || (await $.ui.copy({ text: copied.plain, surface: press.surface })).isCopied
-                $.ui.toast(
-                  !isCopied ? 'コピーできませんでした' : ran?.exitCode === 0 ? 'コピーしました' : '文字だけをコピーしました',
-                )
-              }}
-            >
-              コピー
-            </Button>
+            {copyButton(`copy:${n}`, async surface => {
+              const ran = await $.process
+                .run(['osascript', '-l', 'JavaScript', '-e', SCRIPT], { stdin: stdinOf(copied), timeoutMs: 10000 })
+                .catch(() => undefined)
+              if (ran?.exitCode === 0) return '✓ コピー'
+
+              // macOS 以外など、書式ごと書き込めないときは文字だけを入れる
+              return (await $.ui.copy({ text: copied.plain, surface })).isCopied ? '✓ 文字だけ' : '✗ 失敗'
+            })}
           </Box>
+        </Box>
+      )
+
+    const openUrl = async (url: string): Promise<void> => {
+      // macOS は open、Linux は xdg-open。url は isOpenable を通った http(s) だけ
+      for (const command of ['open', 'xdg-open']) {
+        const ran = await $.process.run([command, url], { timeoutMs: 10000 }).catch(() => undefined)
+        if (ran?.exitCode === 0) return
+      }
+      $.ui.toast('リンクを開けませんでした')
+    }
+
+    // リンクのすぐ上に出す枠。リンクの Box の子なので、枠に入っている間も消えない。
+    // 下に出すと後ろの行に上書きされるので、上に出す。start はリンクの始まる桁で、枠が右端を越える分は左へずらす。
+    const linkCard = (key: string, url: string, start: number, room: number): JSX.Element => {
+      const width = Math.min(room, url.length + LINK_BUTTON)
+      const height = Math.ceil(url.length / Math.max(1, width - LINK_BUTTON))
+
+      return (
+        <Box
+          position="absolute"
+          top={-height}
+          left={Math.min(0, room - start - width)}
+          width={width}
+          height={height}
+          flexDirection="row"
+          backgroundColor={COLORS.userBackground}
+          display="none"
+          hover={{ display: 'flex' }}
+        >
+          <Box flexShrink={0} width={LINK_BUTTON}>
+            {copyButton(`link:${key}`, async surface =>
+              (await $.ui.copy({ text: url, surface })).isCopied ? '✓ コピー' : '✗ 失敗',
+            )}
+          </Box>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text color={COLORS.link}>{url}</Text>
+          </Box>
+        </Box>
+      )
+    }
+
+    // 文の途中の Text はマウスに反応しないので、リンクを含む文は自分で折り返し、リンクを1つずつ Box にする。
+    const prose = (id: string, source: string, room: number): JSX.Element => {
+      const nodes = parseInline(source)
+      const runs = runsOf(nodes)
+      if (!isFullscreen || !runs.some(run => run.href !== undefined)) return <Text>{inline(nodes)}</Text>
+
+      return (
+        <Box flexDirection="column">
+          {wrapRuns(runs, room).map((line, l) => {
+            let column = 0
+
+            return (
+              <Box flexDirection="row" height={1}>
+                {line.map((run, r) => {
+                  const start = column
+                  column += widthOf(run.text)
+                  const { text: shown, href, ...style } = run
+                  if (href === undefined) {
+                    const color = style.code ? COLORS.code : style.bold ? COLORS.bold : undefined
+
+                    return (
+                      <Box flexShrink={0}>
+                        <Text
+                          bold={style.bold === true}
+                          italic={style.italic === true}
+                          strikethrough={style.strike === true}
+                          dimColor={style.dim === true}
+                          {...(color === undefined ? {} : { color })}
+                        >
+                          {shown}
+                        </Text>
+                      </Box>
+                    )
+                  }
+                  const key = `${id}:${l}:${r}`
+
+                  // Link を使うと Claude Code 本体も URL を重ねて出すので、押すと開く枠なしのボタンで描く
+                  return (
+                    <Box key={`hover:${key}`} flexShrink={0}>
+                      <Button key={`open:${key}`} plain onPress={() => openUrl(href)}>
+                        <Text
+                          underline
+                          bold={style.bold === true}
+                          color={COLORS.link}
+                          // 枠に入っている間も、どのリンクの枠かが分かるようにする
+                          hover={{ backgroundColor: COLORS.linkHover }}
+                        >
+                          {shown}
+                        </Text>
+                      </Button>
+                      {linkCard(key, href, start, room)}
+                    </Box>
+                  )
+                })}
+              </Box>
+            )
+          })}
         </Box>
       )
     }
@@ -161,19 +292,20 @@ export const register: Register = on => {
             </Text>
           )
         case 'paragraph':
-          return <Text>{inline(parseInline(b.text))}</Text>
+          return prose(String(n), b.text, columns)
         case 'rule':
           return <Text color="subtle">{'─'.repeat(Math.min(columns, 40))}</Text>
         case 'list':
           return (
-            <Box flexDirection="column">
-              {b.items.map(item => (
+            // 段落の間と同じだけ空ける
+            <Box flexDirection="column" rowGap={1}>
+              {b.items.map((item, i) => (
                 <Box flexDirection="row" paddingLeft={item.depth * 2}>
                   <Box flexShrink={0} width={item.marker.length + 1}>
                     <Text color={COLORS.bullet}>{item.marker}</Text>
                   </Box>
                   <Box flexGrow={1} flexShrink={1}>
-                    <Text>{inline(parseInline(item.text))}</Text>
+                    {prose(`${n}:${i}`, item.text, Math.max(1, columns - item.depth * 2 - item.marker.length - 1))}
                   </Box>
                 </Box>
               ))}

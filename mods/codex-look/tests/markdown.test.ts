@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { columnWidths, parseBlocks, parseInline, plainText, splitRow, widthOf } from '../hooks/markdown'
+import { columnWidths, parseBlocks, parseInline, plainText, runsOf, splitRow, widthOf, wrapRuns } from '../hooks/markdown'
 
 test('見出し、段落、リスト、表、コードブロックに分ける', () => {
   const text = ['前置き', '続き', '', '## 見出し', '- a', '  - b', '1. c', '', '| x | y |', '|---|---|', '| 1 | 2 |', '', '```ts', '# not heading', '```'].join('\n')
@@ -45,6 +45,16 @@ test('太字、コード、リンクを分け、識別子の _ は強調にし�
     children: [{ kind: 'text', text: 'https://example.com/a' }],
   })
   expect(plainText(parseInline('[a](src/a.ts)'))).toBe('a (src/a.ts)')
+})
+
+test('リンクを分けたまま、幅に合わせて折り返す', () => {
+  const runs = runsOf(parseInline('**ab** cd [リンク](https://example.com)、次'))
+  expect(wrapRuns(runs, 10)).toEqual([
+    [{ bold: true, text: 'ab' }, { text: ' cd ' }, { href: 'https://example.com', text: 'リン' }],
+    [{ href: 'https://example.com', text: 'ク' }, { text: '、次' }],
+  ])
+  expect(wrapRuns([{ text: 'あ　い' }], 10)).toEqual([[{ text: 'あ　い' }]])
+  expect(wrapRuns([{ text: 'abcdefg hi\nj' }], 4).map(line => line.map(r => r.text).join(''))).toEqual(['abcd', 'efg ', 'hi', 'j'])
 })
 
 test('表のセルと列幅', () => {

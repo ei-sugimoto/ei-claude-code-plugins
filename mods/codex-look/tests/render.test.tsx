@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const SITE = { plugin: 'codex-look', requestId: 'm1' } as const
 
@@ -37,9 +37,17 @@ test('デスクトップと作業レポートではエンジンの描画に任�
 })
 
 test('コードブロックと表にボタンを1つずつ出し、書式ごとコピーする', async ($, on) => {
+  const clock = mock.clock(on)
+  const toasts: string[] = []
+  on('ui.toast', ($, e, next) => {
+    toasts.push(e.text ?? '')
+
+    return next(e)
+  })
   const written: { plain: string; html: string }[] = []
   const copied: string[] = []
   let exitCode = 0
+  let isCopied = true
   on('process.run', ($, e) => {
     written.push(JSON.parse(e.init?.stdin ?? '{}'))
 
@@ -48,23 +56,68 @@ test('コードブロックと表にボタンを1つずつ出し、書式ごと�
   on('ui.copy', ($, e) => {
     copied.push(e.text)
 
-    return { value: { isCopied: true } }
+    return { value: isCopied ? { isCopied } : { isCopied, reason: 'no-clipboard' } }
   })
   const props = { text: '```ts\nconst a = 1\n```\n\n| a | b |\n|---|---|\n| `1` | 2 |', isFirstOfReply: true }
   const site = { ...SITE, component: 'AssistantMessage', surface: 'terminal', props } as const
   const ui = await $.ui.mount({ ...site, viewport: { columns: 100, rows: 40, isFullscreen: true } })
   expect(await ui.findAll({ type: 'Button' })).toHaveLength(2)
   await ui.press({ key: 'copy:0' })
+  expect((await ui.find({ key: 'copy:0' }))?.text).toBe('✓ コピー')
+  expect((await ui.find({ key: 'copy:1' }))?.text).toBe('コピー')
+  await clock.advance(2000)
+  expect((await ui.find({ key: 'copy:0' }))?.text).toBe('コピー')
   await ui.press({ key: 'copy:1' })
   expect(written.map(w => w.html)).toEqual(['<pre>const a = 1</pre>', '<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>'])
   expect(copied).toEqual([])
   exitCode = 1
   await ui.press({ key: 'copy:0' })
   expect(copied).toEqual(['const a = 1'])
+  expect((await ui.find({ key: 'copy:0' }))?.text).toBe('✓ 文字だけ')
+  isCopied = false
+  await ui.press({ key: 'copy:0' })
+  expect((await ui.find({ key: 'copy:0' }))?.text).toBe('✗ 失敗')
+  expect(toasts).toEqual([])
   await ui.unmount()
 
   const inline = await $.ui.mount({ ...site, viewport: { columns: 100, rows: 40, isFullscreen: false } })
   expect(await inline.findAll({ type: 'Button' })).toHaveLength(0)
+  await inline.unmount()
+})
+
+test('段落とリストのリンク1つずつに、URL とボタンの枠を付ける', async ($, on) => {
+  const clock = mock.clock(on)
+  const ran: (readonly string[])[] = []
+  on('process.run', ($, e) => {
+    ran.push(e.argv)
+
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  const copied: string[] = []
+  on('ui.copy', ($, e) => {
+    copied.push(e.text)
+
+    return { value: { isCopied: true } }
+  })
+  const text = '[a](https://example.com/a) と **[b](https://example.com/b)** と [a](https://example.com/a)\n\n- なし\n- [c](https://example.com/c)\n- [d](src/d.ts)'
+  const props = { text, isFirstOfReply: true }
+  const site = { ...SITE, component: 'AssistantMessage', surface: 'terminal', props } as const
+  const ui = await $.ui.mount({ ...site, viewport: { columns: 100, rows: 40, isFullscreen: true } })
+  expect((await ui.findAll({ type: 'Button' })).map(b => b.key)).toEqual(
+    ['0:0:0', '0:0:2', '0:0:4', '1:1:0:0'].flatMap(id => ['open:' + id, 'link:' + id]),
+  )
+  // 本体の URL 表示と二重にならないよう、Link は使わない
+  expect(await ui.findAll({ type: 'Link' })).toHaveLength(0)
+  await ui.press({ key: 'open:0:0:2' })
+  expect(ran).toEqual([['open', 'https://example.com/b']])
+  await ui.press({ key: 'link:0:0:2' })
+  expect(copied).toEqual(['https://example.com/b'])
+  expect((await ui.find({ key: 'link:0:0:2' }))?.text).toBe('✓ コピー')
+  await clock.advance(2000)
+  await ui.unmount()
+
+  const inline = await $.ui.mount({ ...site, viewport: { columns: 100, rows: 40, isFullscreen: false } })
+  expect(await inline.findAll({ type: 'Link' })).toHaveLength(4)
   await inline.unmount()
 })
 

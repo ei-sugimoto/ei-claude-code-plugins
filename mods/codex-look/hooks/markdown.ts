@@ -340,3 +340,83 @@ export const columnWidths = (cells: readonly (readonly string[])[], available: n
 
   return widths
 }
+
+// 装飾をほどいた、同じ見た目の続く文字列。href は開けるリンクだけに付く。
+export type Run = {
+  text: string
+  href?: string
+  bold?: true
+  italic?: true
+  strike?: true
+  code?: true
+  dim?: true
+}
+
+export const runsOf = (nodes: readonly Inline[], style: Omit<Run, 'text'> = {}): Run[] =>
+  nodes.flatMap((node): Run[] => {
+    switch (node.kind) {
+      case 'text':
+        return [{ ...style, text: node.text }]
+      case 'code':
+        return [{ ...style, code: true, text: node.text }]
+      case 'link':
+        return isOpenable(node.href)
+          ? [{ ...style, href: node.href, text: plainText(node.children) }]
+          : [...runsOf(node.children, style), { ...style, dim: true, text: linkSuffix(node) }]
+      default:
+        return runsOf(node.children, { ...style, [node.kind]: true })
+    }
+  })
+
+// 幅 room で折り返し、行ごとの文字列に分ける。英単語の途中では、1行に収まらないときだけ切る。
+export const wrapRuns = (runs: readonly Run[], room: number): Run[][] => {
+  const lines: Run[][] = [[]]
+  let used = 0
+  const breakLine = (): void => {
+    lines.push([])
+    used = 0
+  }
+  // 行に置いた文字列が、どの run の一部か
+  const sources = new Map<Run, Run>()
+  const put = (run: Run, text: string): void => {
+    const line = lines[lines.length - 1] ?? []
+    const last = line[line.length - 1]
+    // 同じ run の続きは1つにまとめる
+    if (last !== undefined && sources.get(last) === run) last.text += text
+    else {
+      const part = { ...run, text }
+      sources.set(part, run)
+      line.push(part)
+    }
+    used += widthOf(text)
+  }
+  for (const run of runs) {
+    // 改行、空白、英単語、それ以外の1文字（後ろに続く句読点を含む）
+    for (const unit of run.text.match(/\n|[^\S\n]+|[!-~]+|[^\s!-~][、。，．！？：；）」』】〉》ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ]*/gu) ?? []) {
+      if (unit === '\n') {
+        breakLine()
+        continue
+      }
+      const width = widthOf(unit)
+      if (used + width <= room) {
+        put(run, unit)
+        continue
+      }
+      if (/^\s/.test(unit)) {
+        breakLine()
+        continue
+      }
+      if (used > 0) breakLine()
+      if (width <= room) {
+        put(run, unit)
+        continue
+      }
+      for (const c of unit) {
+        if (used > 0 && used + widthOf(c) > room) breakLine()
+        put(run, c)
+      }
+    }
+  }
+
+  return lines
+}
