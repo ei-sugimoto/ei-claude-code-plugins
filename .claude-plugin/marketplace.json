@@ -18,6 +18,11 @@
       "name": "work-report",
       "source": "./mods/work-report",
       "description": "/work-report で、それまでの作業を雛形に沿った作業レポートとしてペインに出力させる mod (early access)"
+    },
+    {
+      "name": "codex-look",
+      "source": "./mods/codex-look",
+      "description": "会話の見出し、太字、コード、表に色を付け、自分の発言を帯で表示し、コードと表に Slack へ貼れるコピーボタンを付ける mod (Codex CLI 風、early access)"
     }
   ]
 }

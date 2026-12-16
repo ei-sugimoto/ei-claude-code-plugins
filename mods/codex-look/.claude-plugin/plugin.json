@@ -1,0 +1,8 @@
+{
+  "name": "codex-look",
+  "version": "0.1.0",
+  "description": "会話の見出し、太字、コード、表に色を付け、自分の発言を帯で表示し、コードと表に Slack へ貼れるコピーボタンを付ける mod (Codex CLI 風)",
+  "author": {
+    "name": "ei"
+  }
+}

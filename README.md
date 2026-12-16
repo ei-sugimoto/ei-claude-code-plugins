@@ -121,6 +121,26 @@ claude plugin validate mods/work-report
 claude plugin test mods/work-report
 ```
 
+#### codex-look (会話の表示を Codex CLI 風にする)
+- Claude の返答は見出しをオレンジ、太字をピンク、インラインコードを緑で表示する。表は縦線をなくし、行の間に横線を引く
+- 自分の発言は上下に余白のある帯で表示する。帯の色はテーマの `userMessageBackground` に従う
+- 配色は返答が届き終わってから付く。届く途中は Claude Code の標準の色で表示する
+- 返答と自分の発言は画面の幅の7割で折り返し、残りを右の余白にする。割合は `hooks/register.tsx` の `CONTENT_RATIO` で変える
+- コードブロックと表の下に `[コピー]` のボタンを出す。押せるのは全画面表示 (`"tui": "fullscreen"`) のときで、それ以外では出さない
+  - Slack に貼ると、コードはコードブロックになる。表は太字、リンク、列の寄せ方を保った Slack の表になり、100行、20列、1万文字のどれかを超えるときはコードブロックになる
+  - エディタなどに貼ると、コードは中身だけ、表は Markdown になる
+  - Slack の書式には、Slack が公開していない形式 (`slack/block-kit`) を使う。書式を付けられるのは macOS だけで、ほかの環境では文字だけをコピーする
+- リストの中のコードブロックにはボタンを出さない
+- 変わるのは表示だけで、保存される会話の本文は変わらない
+- コードブロック、引用、HTML と、コードブロックや引用を含むリストは、Claude Code の標準の表示のまま出す
+- 配色は `hooks/register.tsx` の `COLORS` で変える。初期値は暗い背景に合わせてある
+
+```bash
+/plugin install codex-look@ei-plugins
+claude plugin validate mods/codex-look
+claude plugin test mods/codex-look
+```
+
 ## インストール
 
 ### 方法1: GitHubマーケットプレイスとして登録（推奨）
