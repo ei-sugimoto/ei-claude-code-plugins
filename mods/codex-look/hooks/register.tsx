@@ -30,7 +30,7 @@ const WORK_REPORT = /^## 作業レポート[ \t]*$/m
 
 // ボタンに結果を出しておく時間
 const COPIED_MS = 2000
-// URL の枠で、コピーのボタンに使う桁数。結果の表示が入る幅にする。
+// リンクのコピーのボタンに使う桁数。結果の表示が入る幅にする。
 const LINK_BUTTON = 14
 
 export const register: Register = on => {
@@ -183,41 +183,26 @@ export const register: Register = on => {
         </Box>
       )
 
-    const openUrl = async (url: string): Promise<void> => {
-      // macOS は open、Linux は xdg-open。url は isOpenable を通った http(s) だけ
-      for (const command of ['open', 'xdg-open']) {
-        const ran = await $.process.run([command, url], { timeoutMs: 10000 }).catch(() => undefined)
-        if (ran?.exitCode === 0) return
-      }
-      $.ui.toast('リンクを開けませんでした')
-    }
-
-    // リンクのすぐ上に出す枠。リンクの Box の子なので、枠に入っている間も消えない。
-    // 下に出すと後ろの行に上書きされるので、上に出す。start はリンクの始まる桁で、枠が右端を越える分は左へずらす。
+    // リンクのすぐ上に出すコピーのボタン。リンクの Box の子なので、ボタンに入っている間も消えない。
+    // URL は Claude Code 本体がリンクに重ねて出すので、ここには書かない。
+    // 下に出すと後ろの行に上書きされるので、上に出す。start はリンクの始まる桁で、右端を越える分は左へずらす。
     const linkCard = (key: string, url: string, start: number, room: number): JSX.Element => {
-      const width = Math.min(room, url.length + LINK_BUTTON)
-      const height = Math.ceil(url.length / Math.max(1, width - LINK_BUTTON))
+      const width = Math.min(room, LINK_BUTTON)
 
       return (
         <Box
           position="absolute"
-          top={-height}
+          top={-1}
           left={Math.min(0, room - start - width)}
           width={width}
-          height={height}
-          flexDirection="row"
+          height={1}
           backgroundColor={COLORS.userBackground}
           display="none"
           hover={{ display: 'flex' }}
         >
-          <Box flexShrink={0} width={LINK_BUTTON}>
-            {copyButton(`link:${key}`, async surface =>
-              (await $.ui.copy({ text: url, surface })).isCopied ? '✓ コピー' : '✗ 失敗',
-            )}
-          </Box>
-          <Box flexGrow={1} flexShrink={1}>
-            <Text color={COLORS.link}>{url}</Text>
-          </Box>
+          {copyButton(`link:${key}`, async surface =>
+            (await $.ui.copy({ text: url, surface })).isCopied ? '✓ コピー' : '✗ 失敗',
+          )}
         </Box>
       )
     }
@@ -258,20 +243,17 @@ export const register: Register = on => {
                   }
                   const key = `${id}:${l}:${r}`
 
-                  // Link を使うと Claude Code 本体も URL を重ねて出すので、押すと開く枠なしのボタンで描く
+                  // ターミナルが cmd+click で開けるよう、リンクそのものは Link で描く
                   return (
                     <Box key={`hover:${key}`} flexShrink={0}>
-                      <Button key={`open:${key}`} plain onPress={() => openUrl(href)}>
-                        <Text
-                          underline
-                          bold={style.bold === true}
-                          color={COLORS.link}
-                          // 枠に入っている間も、どのリンクの枠かが分かるようにする
-                          hover={{ backgroundColor: COLORS.linkHover }}
-                        >
-                          {shown}
-                        </Text>
-                      </Button>
+                      <Text
+                        bold={style.bold === true}
+                        color={COLORS.link}
+                        // 枠に入っている間も、どのリンクの枠かが分かるようにする
+                        hover={{ backgroundColor: COLORS.linkHover }}
+                      >
+                        <Link href={href} label={shown} />
+                      </Text>
                       {linkCard(key, href, start, room)}
                     </Box>
                   )

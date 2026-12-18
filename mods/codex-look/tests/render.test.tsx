@@ -85,7 +85,7 @@ test('コードブロックと表にボタンを1つずつ出し、書式ごと�
   await inline.unmount()
 })
 
-test('段落とリストのリンク1つずつに、URL とボタンの枠を付ける', async ($, on) => {
+test('段落とリストのリンクは Link で描き、URL をコピーするボタンを付ける', async ($, on) => {
   const clock = mock.clock(on)
   const ran: (readonly string[])[] = []
   on('process.run', ($, e) => {
@@ -102,22 +102,25 @@ test('段落とリストのリンク1つずつに、URL とボタンの枠を付
   const text = '[a](https://example.com/a) と **[b](https://example.com/b)** と [a](https://example.com/a)\n\n- なし\n- [c](https://example.com/c)\n- [d](src/d.ts)'
   const props = { text, isFirstOfReply: true }
   const site = { ...SITE, component: 'AssistantMessage', surface: 'terminal', props } as const
+  const hrefs = ['a', 'b', 'a', 'c'].map(p => 'https://example.com/' + p)
   const ui = await $.ui.mount({ ...site, viewport: { columns: 100, rows: 40, isFullscreen: true } })
-  expect((await ui.findAll({ type: 'Button' })).map(b => b.key)).toEqual(
-    ['0:0:0', '0:0:2', '0:0:4', '1:1:0:0'].flatMap(id => ['open:' + id, 'link:' + id]),
-  )
-  // 本体の URL 表示と二重にならないよう、Link は使わない
-  expect(await ui.findAll({ type: 'Link' })).toHaveLength(0)
-  await ui.press({ key: 'open:0:0:2' })
-  expect(ran).toEqual([['open', 'https://example.com/b']])
+  expect((await ui.findAll({ type: 'Link' })).map(l => l.props.href)).toEqual(hrefs)
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(b => b.key)).toEqual(['0:0:0', '0:0:2', '0:0:4', '1:1:0:0'].map(id => 'link:' + id))
+  // URL は本体がリンクに重ねて出すので、ボタンには書かない
+  expect(buttons.map(b => b.text)).toEqual(hrefs.map(() => 'コピー'))
   await ui.press({ key: 'link:0:0:2' })
   expect(copied).toEqual(['https://example.com/b'])
+  // 開くのはターミナルに任せ、mod からは何も実行しない
+  expect(ran).toEqual([])
   expect((await ui.find({ key: 'link:0:0:2' }))?.text).toBe('✓ コピー')
   await clock.advance(2000)
+  expect((await ui.find({ key: 'link:0:0:2' }))?.text).toBe('コピー')
   await ui.unmount()
 
   const inline = await $.ui.mount({ ...site, viewport: { columns: 100, rows: 40, isFullscreen: false } })
-  expect(await inline.findAll({ type: 'Link' })).toHaveLength(4)
+  expect((await inline.findAll({ type: 'Link' })).map(l => l.props.href)).toEqual(hrefs)
+  expect(await inline.findAll({ type: 'Button' })).toHaveLength(0)
   await inline.unmount()
 })
 
