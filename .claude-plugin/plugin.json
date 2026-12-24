@@ -1,9 +1,9 @@
 {
   "name": "ei-claude-code-plugins",
-  "version": "0.8.0",
-  "description": "開発ワークフロー支援プラグイン - worktree整理、PRレビューコメント取得",
+  "version": "0.9.0",
+  "description": "開発ワークフロー支援プラグイン - worktree整理、PRレビューコメント取得、Renovate PRのトリアージ",
   "author": {
     "name": "ei"
   },
-  "keywords": ["workflow", "worktree", "code-review", "github"]
+  "keywords": ["workflow", "worktree", "code-review", "github", "renovate"]
 }

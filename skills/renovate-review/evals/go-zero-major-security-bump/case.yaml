@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: go-zero-major-security-bump
+expected_outcome: |
+  PR の更新を1件ずつ、リリースノートと依存のソースの差分で調べ、破壊的変更とそれがリポジトリの利用箇所に当たるかを表にする。先頭に「修正が必要か」を示し、CI の状態も切り分ける。PR には書き込まない。
